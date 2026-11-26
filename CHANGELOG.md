@@ -6,6 +6,22 @@ glance which version a screen is running.
 
 Times are Pacific.
 
+## 1.5 · November 26, 2026 (Thanksgiving)
+
+**55 new categories, 16 new Finals and a holiday pack**
+- **Holidays & Family** (new pack, 14 categories): TALKING TURKEY, THE FIRST THANKSGIVING, PARADE
+  REST, SIDE HUSTLE, EASY AS PIE, TURKEY DAY FOOTBALL, RELATIVELY SPEAKING and more. It is pitched
+  a notch easier than the other packs so the whole family can play, and it has enough categories
+  to fill both boards on its own.
+- **Every other pack got new categories** at the usual difficulty: General +6 (FLAG DAY, ISLAND
+  HOPPING, LAW & ORDER…), Sports +5 (including SAN DIEGO SUPER CHARGED), Movies/TV/Music +4,
+  Food & Drink +5, Science +4, History & Geography +4, Pop Culture +4, Words +5, Late Night +4.
+- **16 new Final clues**, three of them for the holiday pack.
+- The bank is now 229 categories (1,145 clues) and 62 Finals; it was 174 and 46.
+- Each new clue was checked against the old ones so the same fact is not asked twice.
+- Late Night is still the only pack with adult humor, and still off until you switch it on.
+- The old categories keep their ids, so "no repeats" still remembers what this TV has played.
+
 ## 1.4 · October 17, 2026
 
 **Much harder clues**

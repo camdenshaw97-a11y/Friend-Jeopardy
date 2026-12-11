@@ -1,6 +1,6 @@
 {
   "name": "friend-jeopardy",
-  "version": "1.0.0",
+  "version": "1.6.0",
   "description": "A quiz-show party game: the board on the TV, a buzzer on every phone, and the host running it from theirs.",
   "main": "server.js",
   "private": true,

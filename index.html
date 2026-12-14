@@ -160,6 +160,7 @@
   .wager .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .wager .quick button { border: 0; border-radius: 10px; padding: 10px 0; font: 800 14px var(--text); color: #cfdcff; background: #1b2b80; }
   .wager .quick button:active, .wager .quick button[data-fx-press] { background: #2a45c9; color: #fff; }
+  .lockwrap.typing { color: #fff; font-size: 20px; text-transform: uppercase; }
   .lockwrap { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 18px; border-radius: 6px; background: #061062; font-weight: 800; color: #31c48d; }
   .clockrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .clock { font: 400 56px/1 var(--display); color: var(--gold); transition: color .3s; }
@@ -475,17 +476,19 @@
     h += '</div>';
     h += '<div class="card' + (me.isHost ? ' mine' : '') + '" data-key="host"><h3><span>HOST</span></h3>';
     if (S.host) h += '<div class="who"><span class="' + (S.host.id === me.id ? 'me' : '') + (S.host.on ? '' : ' off') + '">' + esc(S.host.name) + '</span></div>';
-    else h += '<p class="note" style="margin-top:0">The host reads the clues from their phone and judges the answers.</p>';
+    else h += '<p class="note" style="margin-top:0">A host reads the clues and judges the answers from their phone. <b>No host? No problem:</b> the TV reads the clues out loud and whoever buzzes types their answer; the game checks it.</p>';
     if (!me.isHost && (!S.host || !S.host.on)) h += '<button class="btn" data-a="behost">Be the host</button>';
     else if (me.isHost) h += '<button class="btn ghost sm" data-a="unhost">I’d rather play</button>';
     h += '</div>';
-    if (me.isHost) {
+    // With no host, the players set the game up and start it themselves.
+    var runs = me.isHost || (!S.host && me.playing);
+    if (runs) {
       var st = S.settings;
-      h += '<div class="card" data-key="setup"><h3><span>SETUP</span></h3>';
+      h += '<div class="card" data-key="setup"><h3><span>SETUP</span>' + (me.isHost ? '' : '<small>ANY PLAYER CAN CHANGE THIS</small>') + '</h3>';
       h += '<div class="toggle"><div>Daily Doubles<small>One in round one, two in Double</small></div><button class="sw ' + (st.dd ? 'on' : '') + '" data-a="dd"></button></div>';
       h += '<div class="toggle"><div>Final round<small>Wager, then everyone answers in writing</small></div><button class="sw ' + (st.final ? 'on' : '') + '" data-a="final"></button></div>';
-      h += '<div class="toggle"><div>Buzz window<small>How long the buzzers stay open before the clue is dead</small></div></div><div class="seg" data-key="secs">' +
-        S.buzzChoices.map(function (v) { return '<button data-a="secs" data-v="' + v + '" class="' + (st.buzzSecs === v ? 'on' : '') + '">' + (v ? v + 's' : 'Host calls it') + '</button>'; }).join('') + '</div>';
+      h += '<div class="toggle"><div>Buzz window<small>How long the buzzers stay open before the clue is dead</small></div></div><div class="seg" data-key="secs' + (me.isHost ? 'h' : 'p') + '">' +
+        S.buzzChoices.filter(function (v) { return v || me.isHost; }).map(function (v) { return '<button data-a="secs" data-v="' + v + '" class="' + (st.buzzSecs === v ? 'on' : '') + '">' + (v ? v + 's' : 'Host calls it') + '</button>'; }).join('') + '</div>';
       h += '<div class="toggle" style="margin-top:8px"><div>Use my own clues first<small>' + (S.customCount ? S.customCount + ' categories, ' + S.customFinals + ' Final clue' + (S.customFinals === 1 ? '' : 's') : 'None written yet') + '</small></div><button class="sw ' + (st.useCustom ? 'on' : '') + '" data-a="useCustom"></button></div>';
       h += '<button class="btn ghost sm" data-a="editor">Write clues</button></div>';
       h += '<div class="card" data-key="packs"><h3><span>CLUE PACKS</span><small>' + st.packs.length + ' ON</small></h3>';
@@ -494,12 +497,13 @@
         h += '<div class="toggle"><div>' + esc(pk.name) + (pk.adult ? '<span class="tag">18+</span>' : '') + '<small>' + esc(pk.blurb) + ' · ' + pk.count + ' categories</small></div><button class="sw ' + (on ? 'on' : '') + '" data-a="pack" data-id="' + pk.id + '"></button></div>';
       });
       h += '</div>';
-      h += '<div class="card" data-key="manage"><h3><span>PLAYERS</span><small>TAP TO REMOVE</small></h3><div class="who">' +
+      if (me.isHost) h += '<div class="card" data-key="manage"><h3><span>PLAYERS</span><small>TAP TO REMOVE</small></h3><div class="who">' +
         (S.players.length ? S.players.map(function (p) { return '<span>' + esc(p.name) + '<button data-a="kick" data-id="' + p.id + '">×</button></span>'; }).join('') : '<em>Nobody yet</em>') + '</div></div>';
       var ready = S.players.length > 0;
-      h += '<button class="btn gold big' + (ready ? ' glow' : '') + '" data-a="start"' + (ready ? '' : ' disabled') + '>Start the game</button>';
-      h += '<p class="note">' + (ready ? 'A game is two rounds of 30 clues' + (st.final ? ' and a Final.' : '.') : 'Need at least one player.') + '</p>';
-    } else h += '<p class="note">' + (S.host ? 'Waiting for ' + esc(S.host.name) + ' to start the game.' : 'Waiting for a host.') + '</p>';
+      h += '<button class="btn gold big' + (ready ? ' glow' : '') + '" data-a="start"' + (ready ? '' : ' disabled') + '>' + (me.isHost ? 'Start the game' : 'Start without a host') + '</button>';
+      h += '<p class="note">' + (!ready ? 'Need at least one player.' : 'A game is two rounds of 30 clues' + (st.final ? ' and a Final.' : '.') +
+        (me.isHost ? '' : ' The TV reads each clue out loud and the buzzers open when it’s done. Buzz in, then type your answer. Make sure the TV’s sound is on.')) + '</p>';
+    } else h += '<p class="note">' + (S.host ? 'Waiting for ' + esc(S.host.name) + ' to start the game.' : 'Take a podium to start a game with no host, or be the host.') + '</p>';
     h += '<a class="link" href="#" data-a="leave">Leave the game</a></div>';
     F.morph($('#lobby'), h);
   }
@@ -556,6 +560,22 @@
     } else if (ph === 'pick') {
       if (me.control) { text = 'Your pick. Choose a clue.'; cls = 'you'; main = scoreBlock + boardHtml(g, true); }
       else { text = pname(g.control) + ' is picking…'; main = scoreBlock + boardHtml(g, false); }
+    } else if (g.auto && (ph === 'answer' || ph === 'ddAnswer') && me.answering) {
+      // No host: type the answer. Whatever is typed when the clock runs out counts.
+      text = 'Type your answer!'; cls = 'you';
+      main = scoreBlock + '<div class="clockrow"><span class="pnote" style="text-align:left">' + esc(g.cur.category) + (ph === 'ddAnswer' ? ' · DAILY DOUBLE ' + money(g.dd.wager) : ' · ' + money(g.cur.value)) + '</span><div class="clock" id="aClock" data-live></div></div>' +
+        clueCard(g.cur, null, ph === 'ddAnswer' ? 'DAILY DOUBLE · ' + money(g.dd.wager) : null) +
+        '<input class="txt" id="aIn" maxlength="80" placeholder="What is…" autocapitalize="characters" autocorrect="off" autocomplete="off" enterkeyhint="send" data-live><button class="btn gold big" data-a="alock">Lock it in</button>' +
+        '<p class="pnote">Spelling doesn’t have to be perfect. Whatever is typed when the clock hits zero counts.</p>';
+    } else if (g.auto && (ph === 'answer' || ph === 'ddAnswer')) {
+      var ans = ph === 'answer' ? g.buzzed : g.dd.pid;
+      text = pname(ans) + (ph === 'ddAnswer' ? ' answers for ' + money(g.dd.wager) : ' buzzed in');
+      main = scoreBlock + clueCard(g.cur, null, ph === 'ddAnswer' ? 'DAILY DOUBLE · ' + money(g.dd.wager) : null) +
+        '<div class="lockwrap typing" data-key="typing">' + (g.typed ? esc(g.typed) : esc(pname(ans)) + ' is typing…') + '</div>';
+    } else if (g.auto && ph === 'read') {
+      var locked0 = performance.now() < lockedUntil;
+      text = 'Listen… the buzzers open when the TV finishes reading';
+      main = scoreBlock + '<div class="pbuzz" data-key="pbuzz"><button id="buzzBtn" type="button" class="' + (locked0 ? 'locked' : 'wait') + '">' + (locked0 ? 'TOO EARLY' : 'WAIT…') + '</button><p class="pnote">' + esc(g.cur.category) + ' for ' + money(g.cur.value) + '. Buzz too early and you’re locked out for a quarter second.</p></div>';
     } else if (ph === 'read' || ph === 'buzz') {
       var cur = g.cur;
       var locked = performance.now() < lockedUntil;
@@ -581,8 +601,8 @@
       if (me.answering) { text = 'Say your answer, as a question!'; cls = 'you'; main = scoreBlock + clueCard(g.cur, null, 'DAILY DOUBLE · ' + money(g.dd.wager)); }
       else { text = pname(g.dd.pid) + ' answers for ' + money(g.dd.wager); main = scoreBlock + clueCard(g.cur, null, 'DAILY DOUBLE · ' + money(g.dd.wager)); }
     } else if (ph === 'reveal') {
-      text = g.result && g.result.why === 'skip' ? 'Skipped' : g.result && g.result.dd ? 'Wrong. The response:' : g.result && g.result.why === 'nobody' ? 'Nobody got it' : 'Time’s up';
-      main = scoreBlock + clueCard(g.cur, g.result ? g.result.r : null);
+      text = g.result && g.result.why === 'right' ? (g.result.pid === me.id ? 'You got it!' : pname(g.result.pid) + ' got it') : g.result && g.result.why === 'skip' ? 'Skipped' : g.result && g.result.dd ? 'Wrong. The response:' : g.result && g.result.why === 'nobody' ? 'Nobody got it' : 'Time’s up';
+      main = scoreBlock + clueCard(g.cur, g.result ? g.result.r : null) + (g.auto ? calls(g) : '');
     } else if (ph === 'final') {
       var f = g.final, fm = me.final || {};
       if (!fm.in) { text = 'You’re out of Final: no money to wager.'; main = scoreBlock + finalRows(f, g) + '<p class="pnote">Watch the TV.</p>'; }
@@ -600,7 +620,7 @@
             : '<input class="txt" id="fIn" maxlength="80" placeholder="What is…" autocapitalize="characters" autocorrect="off" enterkeyhint="done" data-live><button class="btn gold big" data-a="flock">Lock it in</button><p class="pnote">Whatever is typed when the clock hits zero counts.</p>');
       } else {
         text = f.stage === 'done' ? 'Final scores' : 'The reveal…';
-        main = scoreBlock + clueCard({ category: f.name, text: f.text, value: null }, f.response) + finalRows(f, g);
+        main = scoreBlock + clueCard({ category: f.name, text: f.text, value: null }, f.response || f.autoResponse) + (g.auto ? calls(g) : '') + finalRows(f, g);
       }
     } else if (ph === 'gameOver') {
       var won = (g.winner || []).indexOf(me.id) >= 0;
@@ -611,15 +631,37 @@
       main = scoreBlock + '<div class="card" data-key="stats"><div class="st-head"><b>YOUR GAME</b><span>' + (me.awards || []).map(function (k) { return '<i class="' + k + '">' + badge[k] + '</i>'; }).join('') + '</span></div>' +
         '<div class="st-grid"><div><b>' + me.stats.right + '</b><small>RIGHT</small></div><div><b>' + me.stats.wrong + '</b><small>WRONG</small></div><div><b>' + money(me.stats.won) + '</b><small>WON</small></div><div><b>' + (me.stats.fastest == null ? '—' : (me.stats.fastest / 1000).toFixed(2) + 's') + '</b><small>FASTEST</small></div></div></div>' +
         '<div class="card ranks" data-key="ranks">' + ranked.map(function (p, i) { return '<div><span>' + (i + 1) + '. ' + esc(p.name) + '</span><b>' + money(g.scores[p.id] || 0) + '</b></div>'; }).join('') + '</div>' +
-        '<p class="pnote">The host can start another game.</p>';
+        (g.auto ? '<button class="btn gold big" data-a="toLobby">Back to the lobby</button><p class="pnote">Same room, same code. Everyone keeps their seat.</p>' : '<p class="pnote">The host can start another game.</p>');
     }
+    if (g.auto && me.playing && ph !== 'gameOver') main += '<a class="link" href="#" data-a="quitGame" data-key="quit">End this game for everyone</a>';
     st.textContent = text; st.className = cls;
     F.morph($('#pMain'), main);
     var my = $('#myScore'); if (my) F.countTo(my, sc, has.right || has.wrong || has.fRight || has.fWrong ? 600 : 0);
     if ($('#wagerIn') && drafts.wager != null) $('#wagerIn').value = drafts.wager;
     if ($('#fIn') && drafts.fin != null && document.activeElement !== $('#fIn')) $('#fIn').value = drafts.fin;
+    var ai = $('#aIn');
+    if (ai) {
+      if (drafts.ain != null && document.activeElement !== ai) ai.value = drafts.ain;
+      if (lastPhase !== ph || has.buzz || has.ddWager) { try { ai.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    } else drafts.ain = null;
+    answerClock(g, ph);
     fClock();
     bigMoments(has, g);
+  }
+  // No host: the calls on this clue, a challenge button for anyone marked wrong, and the table's vote.
+  function calls(g) {
+    var h = '', v = g.vote, f = g.final;
+    var misses = (g.misses || []).slice();
+    if (f && f.miss) misses.push(f.miss);
+    if (misses.length) h += '<div class="card" data-key="calls"><h3><span>MARKED WRONG</span></h3>' + misses.map(function (m) {
+      return '<div class="frow' + (m.upheld ? ' right' : ' wrong') + '" style="margin-bottom:6px"><span>' + esc(pname(m.pid)) + '<small>“' + esc(m.text) + '”</small></span><em>' + (m.upheld ? 'OVERTURNED' : m.upheld === false ? 'CALL STANDS' : m.challenged ? 'VOTING' : '') + '</em></div>';
+    }).join('') + '</div>';
+    if (me.canChallenge) h += '<button class="btn big" data-a="challenge">I was right! Ask the table</button><p class="pnote">Everyone else votes. If more say yes, you get the money back and then some.</p>';
+    if (v) {
+      if (me.canVote) h += '<div class="card mine" data-key="vote"><h3><span>YOUR VOTE</span><small>' + Math.ceil(v.left / 1000) + 's</small></h3><p class="note" style="margin-top:0;color:#fff"><b>' + esc(pname(v.pid)) + '</b> wrote “<b>' + esc(v.text) + '</b>”. Should it count?</p><div class="row"><button class="btn green big" data-a="vyes">Count it</button><button class="btn red big" data-a="vno">No</button></div></div>';
+      else h += '<div class="lockwrap" data-key="vwait">' + (v.pid === me.id ? 'The table is voting on your answer…' : 'Vote in. Waiting for the others…') + ' (' + v.yes + ' yes · ' + v.no + ' no)</div>';
+    }
+    return h;
   }
   function clueCard(cur, resp, tag) {
     if (!cur) return '';
@@ -653,8 +695,11 @@
     if (sec !== fLast) { if (fLast != null && sec <= 5 && sec > 0) buzzPhone(30); fLast = sec; }
   }
   function bigMoments(has, g) {
-    if (has.buzz && has.buzz.id === me.id) { pop('in', 'YOU’RE IN!', 'Say your answer', 1100); buzzPhone(80); }
+    if (has.buzz && has.buzz.id === me.id) { pop('in', 'YOU’RE IN!', g.auto ? 'Type your answer' : 'Say your answer', 1100); buzzPhone(80); }
     else if (has.buzz && lastPhase === 'buzz' && me.canBuzz !== undefined && !me.tried && me.playing) pop('slow', 'TOO SLOW', has.buzz.name + ' got there first', 1100);
+    if (has.overturn) { if (has.overturn.name === me.name) { pop('good', '+' + money(2 * has.overturn.value), 'The table agrees!', 1600); buzzPhone(120); } else toast('Overturned: ' + has.overturn.name + ' gets it (' + has.overturn.yes + ' to ' + has.overturn.no + ')'); }
+    if (has.upheld) { if (has.upheld.name === me.name) pop('bad', 'NOPE', 'The call stands', 1400); else toast('The call stands for ' + has.upheld.name); }
+    if (has.challenge && me.canVote) buzzPhone([60, 40, 60]);
     if (has.right && has.right.name === me.name) { pop('good', '+' + money(has.right.value), 'Correct!', 1300); buzzPhone(120); }
     if (has.wrong && has.wrong.name === me.name) { pop('bad', '-' + money(has.wrong.value), 'Wrong', 1300); buzzPhone([60, 40, 60]); }
     if (has.dd && me.wagering) { pop('round', 'DAILY DOUBLE', 'Name your wager', 1800); buzzPhone(120); }
@@ -687,13 +732,30 @@
       if (!w.value || !isFinite(v) || v < mn || v > mx) { toast('Wager between ' + money(mn) + ' and ' + money(mx)); F.shake(w); return; }
       drafts.wager = null; send({ t: 'wager', amount: v });
     } else if (a === 'flock') { var fi = $('#fIn'); drafts.fin = null; send({ t: 'fAnswer', text: fi ? fi.value : '', lock: true }); }
+    else if (a === 'alock') lockAnswer();
+    else if (a === 'challenge') send({ t: 'challenge' });
+    else if (a === 'vyes') send({ t: 'vote', yes: true });
+    else if (a === 'vno') send({ t: 'vote', yes: false });
+    else if (a === 'toLobby') H('endGame');
+    else if (a === 'quitGame') { e.preventDefault(); if (confirm('End this game for everyone and go back to the lobby?')) H('endGame'); }
   });
+  function lockAnswer() {
+    var ai = $('#aIn'); if (!ai) return;
+    clearTimeout(aDraftTimer); drafts.ain = null;
+    send({ t: 'answer', text: ai.value, lock: true });
+    ai.blur();
+  }
+  var aDraftTimer = null;
   $('#pMain').addEventListener('input', function (e) {
     if (e.target.id === 'wagerIn') drafts.wager = e.target.value;
+    if (e.target.id === 'aIn') { drafts.ain = e.target.value; clearTimeout(aDraftTimer); var tv = e.target.value; aDraftTimer = setTimeout(function () { if (conn) conn.send({ t: 'answer', text: tv, lock: false }); }, 200); }
     if (e.target.id === 'fIn') { drafts.fin = e.target.value; clearTimeout(fDraftTimer); fDraftTimer = setTimeout(function () { if (conn) conn.send({ t: 'fAnswer', text: e.target.value, lock: false }); }, 250); }
   });
   var fDraftTimer = null;
-  $('#pMain').addEventListener('keydown', function (e) { if (e.target.id === 'fIn' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
+  $('#pMain').addEventListener('keydown', function (e) {
+    if (e.target.id === 'fIn' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    if (e.target.id === 'aIn' && e.key === 'Enter') { e.preventDefault(); lockAnswer(); }
+  });
 
   /* ------------------------------------------------------------- host */
   var hLightEnd = null, hLightTotal = 0, hLightTimer = null;

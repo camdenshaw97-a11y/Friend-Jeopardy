@@ -10,8 +10,19 @@ loud and judge the answers.
    Press `F` for full screen.
 2. Everyone else opens `YOUR-SITE` on their phone (or scans the QR code on the TV) and types
    the 4-letter room code and their name.
-3. Players tap **Take a podium** (up to 8). One person taps **Be the host** instead.
-4. The host taps **Start the game** and follows the prompts on their phone.
+3. Players tap **Take a podium** (up to 8). One person taps **Be the host** instead, or nobody
+   does (see "No host" below).
+4. The host taps **Start the game** and follows the prompts on their phone. With no host, any
+   player taps **Start without a host**.
+
+## No host
+
+Leave the host's spot empty and the game runs itself. The TV reads each clue out loud (keep its
+sound on) and the buzzers open when it finishes. Whoever buzzes types the answer on their phone,
+and the game checks it, forgiving small typos, "what is", plurals and the like (`judge.js`). Once
+a clue is over, anyone marked wrong can challenge the call; everyone else votes on their phone,
+and more yes than no overturns it. Daily Doubles, Final and the scoring follow the same rules as
+a hosted game. Any player can end the game.
 
 ## Rules it follows
 
@@ -73,7 +84,8 @@ Needs Node.js 18 or newer.
 Then open http://localhost:3000/tv. To play over home Wi-Fi without hosting, phones can join
 at `http://YOUR-COMPUTER-IP:3000`.
 
-`npm test` plays a whole game against the server with scripted screens and checks the rules.
+`npm test` plays a whole hosted game and a whole hostless game against the server with scripted
+screens and checks the rules, plus the answer checker.
 
 ## Hosting it for free (Render)
 

@@ -423,6 +423,50 @@
     return out;
   }
 
+  /* ------------------------------------------------------ the TV's voice */
+  // With no host, the TV reads each clue out loud and tells the server when it's done, so the buzzers
+  // open right as it finishes, like on the show. With no voice (or the sound off) it waits about as
+  // long as reading takes.
+  var voice = null, readTimer = null;
+  function pickVoice() {
+    if (!window.speechSynthesis) return null;
+    var vs = speechSynthesis.getVoices().filter(function (v) { return /^en[-_]US/i.test(v.lang); });
+    if (!vs.length) vs = speechSynthesis.getVoices().filter(function (v) { return /^en/i.test(v.lang); });
+    var best = vs.filter(function (v) { return /natural|neural|premium|enhanced/i.test(v.name); })[0] || vs.filter(function (v) { return /google us english|samantha|aria|jenny|guy|alex/i.test(v.name); })[0];
+    return best || vs[0] || null;
+  }
+  if (window.speechSynthesis) { voice = pickVoice(); speechSynthesis.onvoiceschanged = function () { voice = pickVoice(); }; }
+  function quiet() { clearTimeout(readTimer); readTimer = null; try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+  function say(text, done) {
+    quiet();
+    var fired = false, words = String(text).split(/\s+/).length;
+    var finish = function () { if (fired) return; fired = true; clearTimeout(readTimer); readTimer = null; if (done) done(); };
+    var guess = 900 + words * 390;
+    if (!window.speechSynthesis || sfx.isMuted() || !text) { readTimer = setTimeout(finish, guess); return; }
+    try {
+      var u = new SpeechSynthesisUtterance(text);
+      if (voice) u.voice = voice;
+      u.lang = (voice && voice.lang) || 'en-US'; u.rate = 1.02; u.pitch = 1;
+      u.onend = finish; u.onerror = finish;
+      speechSynthesis.speak(u);
+      readTimer = setTimeout(finish, guess * 2 + 3000);   // some browsers never say they've finished
+    } catch (e) { readTimer = setTimeout(finish, guess); }
+  }
+  function voiceFor(s, has) {
+    var g = s.game;
+    if (!admin || !g || !g.auto) return;
+    if (has.clue && s.phase === 'read' && g.cur && g.cur.text) {
+      var cat = g.cur.cat, row = g.cur.row;
+      setTimeout(function () {
+        if (!S || S.phase !== 'read' || !S.game.cur || S.game.cur.cat !== cat || S.game.cur.row !== row) return;
+        say(S.game.cur.text, function () { if (conn && S && S.phase === 'read') conn.send({ t: 'readDone', cat: cat, row: row }); });
+      }, 700);
+    } else if (has.ddWager && s.phase === 'ddAnswer' && g.cur && g.cur.text) setTimeout(function () { say(g.cur.text); }, 1900);
+    else if (has.fClue && g.final && g.final.text) setTimeout(function () { say(g.final.text); }, 400);
+    else if (has.reveal && s.phase === 'reveal' && g.result && (g.result.why === 'time' || g.result.why === 'nobody') && g.result.r) setTimeout(function () { say('The answer: ' + g.result.r.replace(/[()]/g, '')); }, 700);
+    else if (s.phase !== 'read' && s.phase !== 'ddAnswer' && !(s.phase === 'final' && g.final && g.final.stage === 'clue') && s.phase !== 'reveal') quiet();
+  }
+
   /* ----------------------------------------------------------- render */
   var bannerTimer = null, bannerOut = null, introTimer = null;
   function banner(text, ms, red) {
@@ -457,7 +501,9 @@
     if (has.undo || has.lobby) { $('#banner').classList.remove('on', 'out'); hideIntro(); }
     if (has.restored) banner('WE’RE BACK! RIGHT WHERE WE LEFT OFF', 2600);
     if (s.phase === 'lobby') F.music.scene('lobby'); else F.music.scene(null);
-    if (s.phase === 'lobby') { show('lobby'); hideIntro(); hideWinner(); F.music.stopThink(); renderLobby(s); confetti(false); clearTimers(); return; }
+    if (s.phase === 'lobby') { quiet(); show('lobby'); hideIntro(); hideWinner(); F.music.stopThink(); renderLobby(s); confetti(false); clearTimers(); return; }
+    voiceFor(s, has);
+    if (s.game && s.game.auto) autoBanners(s, has);
     if (s.phase === 'final' || (s.phase === 'gameOver' && s.game.final)) { show('final'); renderFinal(s, fresh, has); if (s.phase === 'gameOver') winnerScreen(s, has); else hideWinner(); return; }
     show('game');
     F.music.stopThink();
@@ -482,10 +528,10 @@
     lobbySeen = here;
     F.morph($('#hostLine'), s.host
       ? '<b>HOST</b> <span data-key="h' + s.host.id + '">' + esc(s.host.name) + (s.host.on ? '' : ' (reconnecting…)') + '</span>'
-      : '<b>HOST</b> <span data-key="none" style="color:#b9c6f5">Nobody yet. One person taps “Be the host” on their phone.</span>');
-    var ready = s.host && s.players.length;
+      : '<b>HOST</b> <span data-key="none" style="color:#b9c6f5">Optional. With no host, this TV reads the clues and players type their answers.</span>');
+    var ready = s.players.length;
     var packs = s.packs.filter(function (p) { return s.settings.packs.indexOf(p.id) >= 0; }).map(function (p) { return p.name; }).join(', ');
-    $('#lobbyNote').textContent = (ready ? 'Ready when the host taps Start.' : 'Need a host and at least one player.') +
+    $('#lobbyNote').textContent = (!ready ? 'Need at least one player.' : s.host ? 'Ready when the host taps Start.' : 'Ready when a player taps Start. Keep the TV’s sound up: it reads the clues.') +
       (s.customCount ? '  ' + s.customCount + ' of your own categories loaded.' : '') + '  Packs: ' + packs + '.';
   }
 
@@ -573,11 +619,12 @@
       else if (t.textContent !== (cur.text || '')) { t.textContent = cur.text || ''; F.fitBox(t, 30); }
       var resp = $('#clueResp');
       var r = g.result && (s.phase === 'reveal') ? g.result.r : null;
-      resp.innerHTML = r ? '<small>' + (g.result.why === 'skip' ? 'SKIPPED' : g.result.dd ? 'DAILY DOUBLE · WRONG' : g.result.why === 'nobody' ? 'NOBODY GOT IT' : 'TIME’S UP') + '</small>' + esc(r) : '';
+      resp.innerHTML = r ? '<small>' + (g.result.why === 'right' ? ((s.players.filter(function (p) { return p.id === g.result.pid; })[0] || {}).name || '') + ' GOT IT' : g.result.why === 'skip' ? 'SKIPPED' : g.result.dd ? 'DAILY DOUBLE · WRONG' : g.result.why === 'nobody' ? 'NOBODY GOT IT' : 'TIME’S UP') + '</small>' + esc(r) : '';
       var who = s.players.filter(function (p) { return p.id === g.buzzed; })[0];
       var st = $('#clueStat');
       st.classList.toggle('hot', s.phase === 'buzz');
-      st.textContent = s.phase === 'read' ? 'LISTEN…' : s.phase === 'buzz' ? 'BUZZ IN!' : s.phase === 'answer' ? (who ? who.name + ', YOUR ANSWER?' : '') : s.phase === 'ddAnswer' ? (s.players.filter(function (p) { return p.id === g.dd.pid; })[0] || {}).name + ', YOUR ANSWER?' : s.phase === 'dd' ? '' : '';
+      if (g.auto) st.textContent = autoStat(s, g, who);
+      else st.textContent = s.phase === 'read' ? 'LISTEN…' : s.phase === 'buzz' ? 'BUZZ IN!' : s.phase === 'answer' ? (who ? who.name + ', YOUR ANSWER?' : '') : s.phase === 'ddAnswer' ? (s.players.filter(function (p) { return p.id === g.dd.pid; })[0] || {}).name + ', YOUR ANSWER?' : s.phase === 'dd' ? '' : '';
       lights(g, s.phase);
     } else {
       panel.classList.remove('on', 'grow');
@@ -593,6 +640,15 @@
     if (has.ddWager) { banner(has.ddWager.name + (has.ddWager.allIn ? ' BETS IT ALL: ' : ' WAGERS ') + money(has.ddWager.wager), 2000); sfx.lock(); }
     if (has.reveal && has.reveal.why === 'nobody') sfx.wrong();
   }
+  // No host: show the room what was typed, and how a challenge went.
+  function autoBanners(s, has) {
+    var q = function (t) { return '“' + String(t || '').toUpperCase() + '”'; };
+    if (has.wrong && has.wrong.text != null) setTimeout(function () { banner(has.wrong.name + (has.wrong.text ? ': ' + q(has.wrong.text) : ': NO ANSWER') + ' ✗', 1800, true); }, 150);
+    if (has.right && has.right.text) setTimeout(function () { banner(has.right.name + ': ' + q(has.right.text) + ' ✓', 1800); }, 150);
+    if (has.challenge) { banner(has.challenge.name + ' CHALLENGES! VOTE ON YOUR PHONES', 2600); sfx.dd(); }
+    if (has.overturn) { banner('OVERTURNED! ' + has.overturn.name + ' GETS IT (' + has.overturn.yes + '–' + has.overturn.no + ')', 2600); sfx.right(); }
+    if (has.upheld) { banner('THE CALL STANDS (' + has.upheld.yes + '–' + has.upheld.no + ')', 2200, true); sfx.wrong(); }
+  }
   function podFx(e, right) {
     var p = S.players.filter(function (x) { return x.name === e.name; })[0];
     var el = p && document.querySelector('#pods [data-key="p' + p.id + '"]');
@@ -604,11 +660,23 @@
     if (right) sfx.right(); else sfx.wrong();
   }
   // Five bars count the buzz window down while the buzzers are open, and the answer time while someone answers.
+  function autoStat(s, g, who) {
+    var nm = function (id) { return (s.players.filter(function (p) { return p.id === id; })[0] || {}).name || ''; };
+    if (g.vote) return nm(g.vote.pid) + ' SAYS “' + g.vote.text.toUpperCase() + '” · VOTE ON YOUR PHONES (' + g.vote.yes + ' YES · ' + g.vote.no + ' NO)';
+    if (s.phase === 'read') return 'LISTEN…';
+    if (s.phase === 'buzz') return 'BUZZ IN!';
+    if (s.phase === 'answer' || s.phase === 'ddAnswer') {
+      var a = s.phase === 'answer' ? who && who.name : nm(g.dd.pid);
+      return g.typed ? a + ': “' + g.typed.toUpperCase() + '”' : a + ', TYPE YOUR ANSWER';
+    }
+    if (s.phase === 'reveal' && g.misses && g.misses.length) return g.misses.map(function (m) { return nm(m.pid) + ' SAID “' + m.text.toUpperCase() + '”' + (m.upheld ? ' ✓' : ''); }).join(' · ');
+    return '';
+  }
   function lights(g, phase) {
     var el = $('#lights');
     var left = null, total = 0;
     if (g && phase === 'buzz' && g.windowLeft != null) { left = g.windowLeft; total = (S.settings.buzzSecs || 5) * 1000; }
-    if (g && (phase === 'answer' || phase === 'ddAnswer') && g.answerLeft != null) { left = g.answerLeft; total = 5000; }
+    if (g && (phase === 'answer' || phase === 'ddAnswer') && g.answerLeft != null) { left = g.answerLeft; total = g.auto ? Math.max(g.answerTotal || 0, g.answerLeft, 5000) : 5000; }
     el.classList.toggle('ans', phase === 'answer' || phase === 'ddAnswer');
     if (left == null) { el.classList.remove('on'); clearInterval(lightTimer); lightTimer = null; return; }
     el.classList.add('on');
@@ -632,10 +700,10 @@
     if (f.text) { if (t.textContent !== f.text) { t.textContent = f.text; t.classList.add('on'); F.fitBox(t, 28); } } else { t.classList.remove('on'); t.textContent = ''; }
     $('#fCat').classList.toggle('mini', !!f.text);
     var resp = $('#fResp');
-    if (f.response) { resp.textContent = f.response; resp.classList.add('on'); } else { resp.classList.remove('on'); resp.textContent = ''; }
+    if (f.response || f.autoResponse) { resp.textContent = f.response || f.autoResponse; resp.classList.add('on'); } else { resp.classList.remove('on'); resp.textContent = ''; }
     var status = $('#fStatus');
     var cur = s.players.filter(function (p) { return p.id === f.cur; })[0];
-    status.textContent = f.stage === 'wager' ? 'MAKE YOUR WAGERS ON YOUR PHONES' : f.stage === 'clue' ? 'WRITE YOUR ANSWER' : f.stage === 'reveal' ? (cur ? (f.step === 0 ? 'LET’S SEE WHAT ' + cur.name + ' WROTE' : f.step === 1 ? cur.name + ' WROTE…' : 'AND THE WAGER…') : '') : s.phase === 'gameOver' ? 'FINAL SCORES' : '';
+    status.textContent = f.stage === 'wager' ? 'MAKE YOUR WAGERS ON YOUR PHONES' : f.stage === 'clue' ? 'WRITE YOUR ANSWER' : f.stage === 'reveal' && g.vote ? g.vote.text.toUpperCase() + '? VOTE ON YOUR PHONES (' + g.vote.yes + ' YES · ' + g.vote.no + ' NO)' : f.stage === 'reveal' ? (cur ? (f.step === 0 ? 'LET’S SEE WHAT ' + cur.name + ' WROTE' : f.step === 1 ? cur.name + ' WROTE…' : 'AND THE WAGER…') : '') : s.phase === 'gameOver' ? 'FINAL SCORES' : '';
 
     F.morph($('#fPods'), s.players.map(function (p) {
       var sc = g.scores[p.id] || 0, inF = f.players.indexOf(p.id) >= 0;

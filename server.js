@@ -16,6 +16,7 @@ const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
 const BANK = require('./clues');
+const { isRight } = require('./judge');
 
 const PORT = process.env.PORT || 3000;
 const PUB_DIR = path.join(__dirname, 'public');
@@ -55,6 +56,20 @@ const FINAL_SECS = 30;
 const BUZZ_CHOICES = [0, 5, 8, 10];      // 0 = no clock: the host decides when nobody is going to buzz
 const MAX_PLAYERS = 8;                   // contestants with a buzzer (plus the host)
 const ROOM_IDLE_MS = 6 * 60 * 60 * 1000;
+
+// No host: the TV reads the clues out loud, the buzzers open by themselves, the player who buzzes
+// types their answer and the game checks it. A player who thinks they were marked wrong unfairly
+// can challenge once the clue is over, and the other players vote.
+const AUTO_T = 1 / (Number(process.env.AUTO_SPEED) || 1);   // the tests run these clocks fast
+const TYPE_SECS = 15 * AUTO_T;           // to type an answer after buzzing (or after the Daily Double clue is read)
+const AUTO_BUZZ_SECS = 5;                // the buzz window when nobody is there to call it
+const AUTO_DD_SECS = 30 * AUTO_T;        // to make a Daily Double wager
+const AUTO_FWAGER_SECS = 60 * AUTO_T;    // to make a Final wager
+const AUTO_REVEAL_MS = 4500 * AUTO_T;    // the response stays up this long before the board comes back
+const AUTO_CHALLENGE_MS = 9000 * AUTO_T; // ...or this long when someone could challenge a call
+const VOTE_SECS = 12 * AUTO_T;
+// About how long the TV takes to read a clue out loud.
+const readMs = text => Math.round(Math.min(16000, Math.max(2500, 900 + String(text || '').split(/\s+/).length * 390)) * AUTO_T);
 
 // Surviving a restart: the scoreboard keeps a sealed copy of its room and hands it back if it ever
 // reconnects to a server that has forgotten it (see packRoom and restoreRoom).
@@ -333,6 +348,14 @@ function restoreRoom(blob, code, token, idle) {
     // Any clock stood still while the server was away: give it back its time, plus a moment to reconnect.
     if (g.phase === 'buzz' && g.windowEndsAt) { g.openedAt = Date.now(); g.windowEndsAt = Date.now() + Math.max(0, g.windowEndsAt - d.at - used) + RESTORE_GRACE_MS; }
     if (g.phase === 'final' && g.final && g.final.stage === 'clue' && g.final.endsAt) g.final.endsAt = Date.now() + Math.max(0, g.final.endsAt - d.at - used) + RESTORE_GRACE_MS;
+    // A game with no host: its own clocks pick up where they were, plus the same moment's grace.
+    if (g.auto) {
+      const shift = Math.max(0, Date.now() - d.at - used);
+      for (const k of ['readEndsAt', 'answerEndsAt', 'ddEndsAt', 'revealEndsAt']) if (g[k]) g[k] += shift;
+      if (g.vote) g.vote.endsAt += shift;
+      if (g.final) for (const k of ['wagerEndsAt', 'stepAt']) if (g.final[k]) g.final[k] += shift;
+      bumpAuto(g, RESTORE_GRACE_MS);
+    }
   }
   try { publicState(room); hostExtras(room); } catch (e) { console.error('restore error', e); return null; }
   rooms.set(code, room);
@@ -444,6 +467,12 @@ function armTimer(room) {
   }, Math.max(0, at - Date.now()));
 }
 
+function windowEnd(room) {
+  const g = room.game;
+  const secs = room.settings.buzzSecs || (g && g.auto ? AUTO_BUZZ_SECS : 0);
+  return secs ? Date.now() + secs * 1000 : null;
+}
+
 function stat(room, id) {
   const g = room.game;
   if (!id || !g) return null;
@@ -472,14 +501,16 @@ function buildBoard(room, round) {
 
 function startGame(room) {
   const ids = contestants(room);
-  if (!ids.length || !room.hostId) return;
+  if (!ids.length) return;
+  const auto = !room.hostId;                 // nobody took the host's spot: the game runs itself
   room.history = [];
   const scores = {};
   for (const id of ids) scores[id] = 0;
   room.game = {
     phase: 'pick', round: 1, scores, control: ids[crypto.randomInt(ids.length)],
     drawn: [], board: null, cur: null, open: false, openedAt: null, buzzed: null, tried: [], windowEndsAt: null,
-    result: null, dd: null, final: null, winner: null, stats: {}, played: 0
+    result: null, dd: null, final: null, winner: null, stats: {}, played: 0,
+    auto, typed: '', misses: [], vote: null, last: null
   };
   room.game.board = buildBoard(room, 1);
   fx(room, 'start');
@@ -498,13 +529,17 @@ function pickClue(room, cat, row, by) {
   snapshot(room);
   g.cur = { cat, row };
   g.tried = []; g.buzzed = null; g.open = false; g.result = null; g.windowEndsAt = null;
+  g.misses = []; g.vote = null; g.last = null; g.typed = '';
   if (q.dd) {
     g.phase = 'dd';
     g.dd = { pid: g.control, wager: null, max: Math.max(g.scores[g.control] || 0, roundMax(g)) };
+    if (g.auto) g.ddEndsAt = Date.now() + AUTO_DD_SECS * 1000;
     const st = stat(room, g.control); if (st) st.dd++;
     fx(room, 'dd', { name: pname(room, g.control) });
   } else {
     g.phase = 'read';
+    // The TV says when it has finished reading; this is only the fallback if it never does.
+    if (g.auto) g.readEndsAt = Date.now() + Math.round(readMs(q.c) * 1.6 + 2500 * AUTO_T);
     fx(room, 'clue', { cat, row, by });
   }
 }
@@ -514,7 +549,7 @@ function openBuzzers(room) {
   if (!g || g.phase !== 'read') return;
   snapshot(room);
   g.phase = 'buzz'; g.open = true; g.openedAt = Date.now(); g.buzzed = null;
-  g.windowEndsAt = room.settings.buzzSecs ? Date.now() + room.settings.buzzSecs * 1000 : null;
+  g.windowEndsAt = windowEnd(room);
   armTimer(room);
   fx(room, 'open');
 }
@@ -536,7 +571,8 @@ function doBuzz(room, p, byHost) {
   snapshot(room);
   clearTimer(room);
   g.phase = 'answer'; g.open = false; g.buzzed = p.id; g.windowEndsAt = null;
-  g.answerEndsAt = now + ANSWER_SECS * 1000;
+  g.answerEndsAt = now + (g.auto ? TYPE_SECS : ANSWER_SECS) * 1000;
+  g.typed = '';
   const st = stat(room, p.id);
   if (st) {
     st.buzzes++;
@@ -546,9 +582,18 @@ function doBuzz(room, p, byHost) {
   return true;
 }
 
-function judge(room, correct) {
+// text: what the player typed, in a game with no host (the game has already checked it).
+function judge(room, correct, text) {
   const g = room.game, q = curClue(g);
   if (!g || !q) return;
+  if (g.auto) {
+    const pid = g.phase === 'answer' ? g.buzzed : g.phase === 'ddAnswer' && g.dd ? g.dd.pid : null;
+    if (pid) {
+      g.last = { pid, text: text || '', correct: !!correct };
+      if (!correct && text) g.misses.push({ pid, text, value: g.phase === 'ddAnswer' ? g.dd.wager : q.value, dd: g.phase === 'ddAnswer', challenged: false, upheld: null });
+    }
+    g.typed = '';
+  }
   if (g.phase === 'answer' && g.buzzed) {
     snapshot(room);
     const pid = g.buzzed, st = stat(room, pid);
@@ -557,17 +602,24 @@ function judge(room, correct) {
       g.scores[pid] += q.value; if (st) { st.right++; st.won += q.value; }
       g.control = pid; q.done = true; g.played++;
       g.result = { pid, correct: true, value: q.value, r: q.r };
-      fx(room, 'right', { name: pname(room, pid), value: q.value, cat: g.cur.cat, row: g.cur.row });
-      g.phase = 'pick'; g.cur = null; g.buzzed = null;
-      afterClue(room);
+      fx(room, 'right', { name: pname(room, pid), value: q.value, cat: g.cur.cat, row: g.cur.row, text: g.auto ? text || '' : undefined });
+      g.buzzed = null;
+      if (g.auto) {
+        // Nobody is there to say the response: it stays on the screens for a moment first.
+        g.phase = 'reveal'; g.open = false; g.windowEndsAt = null; g.result.why = 'right';
+        g.revealEndsAt = Date.now() + (g.misses.length ? AUTO_CHALLENGE_MS : AUTO_REVEAL_MS);
+      } else {
+        g.phase = 'pick'; g.cur = null;
+        afterClue(room);
+      }
     } else {
       g.scores[pid] -= q.value; if (st) st.wrong++;
-      fx(room, 'wrong', { name: pname(room, pid), value: q.value });
+      fx(room, 'wrong', { name: pname(room, pid), value: q.value, text: g.auto ? text || '' : undefined });
       const left = contestants(room).filter(id => !g.tried.includes(id));
       g.buzzed = null;
       if (left.length) {
         g.phase = 'buzz'; g.open = true; g.openedAt = Date.now();
-        g.windowEndsAt = room.settings.buzzSecs ? Date.now() + room.settings.buzzSecs * 1000 : null;
+        g.windowEndsAt = windowEnd(room);
         armTimer(room);
         fx(room, 'reopen');
       } else reveal(room, 'nobody');
@@ -579,8 +631,14 @@ function judge(room, correct) {
     else { g.scores[pid] -= w; if (st) st.wrong++; }
     q.done = true; g.played++;
     g.result = { pid, correct, value: w, dd: true, r: q.r };
-    fx(room, correct ? 'right' : 'wrong', { name: pname(room, pid), value: w, dd: true });
+    fx(room, correct ? 'right' : 'wrong', { name: pname(room, pid), value: w, dd: true, text: g.auto ? text || '' : undefined });
     // Control stays with the Daily Double player either way.
+    if (g.auto) {
+      g.phase = 'reveal';
+      if (correct) g.result.why = 'right';
+      g.revealEndsAt = Date.now() + (g.misses.length ? AUTO_CHALLENGE_MS : AUTO_REVEAL_MS);
+      return;
+    }
     g.phase = correct ? 'pick' : 'reveal';
     if (correct) { g.cur = null; g.dd = null; afterClue(room); }
   }
@@ -594,6 +652,7 @@ function reveal(room, why) {
   q.done = true; g.played++;
   g.phase = 'reveal'; g.open = false; g.buzzed = null; g.windowEndsAt = null;
   g.result = { pid: null, correct: false, value: q.value, why, r: q.r };
+  if (g.auto) g.revealEndsAt = Date.now() + (g.misses.length ? AUTO_CHALLENGE_MS : AUTO_REVEAL_MS);
   fx(room, 'reveal', { why });
 }
 
@@ -607,9 +666,10 @@ function timeUp(room) {
 
 function doContinue(room) {
   const g = room.game;
-  if (!g || g.phase !== 'reveal') return;
+  if (!g || g.phase !== 'reveal' || g.vote) return;
   snapshot(room);
   g.phase = 'pick'; g.cur = null; g.dd = null; g.result = null;
+  g.misses = []; g.last = null;
   afterClue(room);
 }
 
@@ -644,6 +704,7 @@ function nextRound(room) {
   g.round = 3; g.board = null; g.cur = null; g.dd = null; g.result = null;
   g.phase = 'final';
   g.final = { name: f.name, pack: f.pack, c: f.c, r: f.r, stage: 'wager', players: eligible, wagers: {}, answers: {}, locked: {}, endsAt: null, order: [], idx: 0, step: 0, results: {} };
+  if (g.auto) g.final.wagerEndsAt = Date.now() + AUTO_FWAGER_SECS * 1000;
   fx(room, 'round', { round: 3 });
 }
 
@@ -671,6 +732,7 @@ function ddWager(room, pid, amount) {
   g.dd.wager = w;
   g.phase = 'ddAnswer';
   g.answerEndsAt = Date.now() + ANSWER_SECS * 1000;   // the answer clock starts once the wager is in
+  if (g.auto) { g.answerEndsAt = Date.now() + readMs(curClue(g).c) + TYPE_SECS * 1000; g.typed = ''; }
   fx(room, 'ddWager', { name: pname(room, pid), wager: w, allIn: w === g.dd.max && w > roundMax(g) });
 }
 
@@ -684,6 +746,7 @@ function finalWager(room, pid, amount) {
   snapshot(room);
   f.wagers[pid] = w; f.locked[pid] = true;
   fx(room, 'fWager', { name: pname(room, pid) });
+  if (g.auto && f.players.every(id => f.locked[id])) finalShowClue(room);
 }
 
 function finalShowClue(room) {
@@ -692,7 +755,7 @@ function finalShowClue(room) {
   snapshot(room);
   for (const pid of f.players) if (f.wagers[pid] == null) { f.wagers[pid] = 0; f.locked[pid] = true; }   // no wager in: that's a zero
   f.stage = 'clue'; f.locked = {};
-  f.endsAt = Date.now() + FINAL_SECS * 1000;
+  f.endsAt = Date.now() + FINAL_SECS * 1000 + (g.auto ? readMs(f.c) : 0);   // with no host, the clock starts once the TV has read the clue
   armTimer(room);
   fx(room, 'fClue');
 }
@@ -714,6 +777,7 @@ function finalTimeUp(room) {
   // Reveal from the lowest score up, like the show.
   f.order = f.players.slice().sort((a, b) => g.scores[a] - g.scores[b]);
   f.idx = 0; f.step = 0;
+  if (g.auto) f.stepAt = Date.now() + 2500 * AUTO_T;
   fx(room, 'fTimeUp');
 }
 
@@ -739,7 +803,133 @@ function finalStep(room, correct) {
   if (f.idx >= f.order.length) { f.stage = 'done'; endGame(room, null); }
 }
 
+/* --------------------------------------------------------------- no host */
+
+// The buzzing player's typed answer, checked against the response.
+function autoJudge(room) {
+  const g = room.game, q = curClue(g);
+  if (!g || !g.auto || !q || (g.phase !== 'answer' && g.phase !== 'ddAnswer')) return;
+  const text = clean(g.typed, 80);
+  judge(room, isRight(text, q.r), text);
+}
+
+// Final with no host: one player at a time, their answer, then the call, then the wager.
+function autoFinalStep(room) {
+  const g = room.game, f = g && g.final;
+  if (!f || f.stage !== 'reveal' || g.vote) return;
+  const pid = f.order[f.idx];
+  if (f.step === 0) { finalStep(room, null); f.stepAt = Date.now() + 2500 * AUTO_T; return; }
+  if (f.step === 1) {
+    const text = f.answers[pid] || '', ok = isRight(text, f.r);
+    finalStep(room, ok);
+    f.miss = !ok && text ? { pid, text, value: f.wagers[pid] || 0, challenged: false, upheld: null } : null;
+    f.stepAt = Date.now() + (f.miss ? AUTO_CHALLENGE_MS - 2000 * AUTO_T : 3000 * AUTO_T);
+    return;
+  }
+  f.miss = null;
+  finalStep(room, null);
+  if (g.final && g.final.stage === 'reveal') f.stepAt = Date.now() + 1500 * AUTO_T;
+}
+
+// A player says the game marked them wrong unfairly: everyone else at the table votes.
+function startChallenge(room, p) {
+  const g = room.game;
+  if (!g || !g.auto || g.vote) return;
+  let miss = null, kind = 'clue';
+  if (g.phase === 'reveal') miss = g.misses.find(m => m.pid === p.id && !m.challenged);
+  else if (g.final && g.final.stage === 'reveal' && g.final.step === 2 && g.final.miss && g.final.miss.pid === p.id && !g.final.miss.challenged) { miss = g.final.miss; kind = 'final'; }
+  if (!miss) return;
+  miss.challenged = true;
+  const voters = contestants(room).filter(id => id !== p.id && room.players.get(id).connected);
+  g.vote = { pid: p.id, text: miss.text, value: miss.value, dd: !!miss.dd, kind, voters, yes: [], no: [], endsAt: Date.now() + VOTE_SECS * 1000 };
+  fx(room, 'challenge', { name: p.name, text: miss.text });
+  if (!voters.length) settleVote(room);       // playing alone: nobody to ask
+}
+
+function castVote(room, p, yes) {
+  const g = room.game, v = g && g.vote;
+  if (!v || !v.voters.includes(p.id) || v.yes.includes(p.id) || v.no.includes(p.id)) return;
+  (yes ? v.yes : v.no).push(p.id);
+  if (v.yes.length + v.no.length >= v.voters.length) settleVote(room);
+}
+
+// More yes than no and the call is overturned: the penalty comes back and the value is added.
+function settleVote(room) {
+  const g = room.game, v = g && g.vote;
+  if (!v) return;
+  g.vote = null;
+  if (!room.players.has(v.pid) || g.scores[v.pid] == null) return;   // they left the game mid-vote
+  const upheld = v.voters.length === 0 || v.yes.length > v.no.length;
+  const st = stat(room, v.pid);
+  if (v.kind === 'final') {
+    const f = g.final;
+    if (f && f.miss) f.miss.upheld = upheld;
+    if (upheld && f) {
+      g.scores[v.pid] += 2 * v.value; f.results[v.pid] = true;
+      if (st) { st.wrong = Math.max(0, st.wrong - 1); st.right++; st.won += v.value; if (v.value > st.bigWin) st.bigWin = v.value; }
+    }
+    if (f) f.stepAt = Date.now() + 2500 * AUTO_T;
+  } else {
+    const miss = g.misses.find(m => m.pid === v.pid && m.challenged && m.upheld == null);
+    if (miss) miss.upheld = upheld;
+    if (upheld) {
+      g.scores[v.pid] += 2 * v.value;
+      if (st) { st.wrong = Math.max(0, st.wrong - 1); st.right++; st.won += v.value; if (v.dd && v.value > st.bigWin) st.bigWin = v.value; }
+      if (!g.result || g.result.why !== 'right') g.control = v.pid;    // nobody else got it: the board is theirs
+    }
+    g.revealEndsAt = Math.max(g.revealEndsAt || 0, Date.now() + 3000 * AUTO_T);
+  }
+  fx(room, upheld ? 'overturn' : 'upheld', { name: pname(room, v.pid), value: v.value, yes: v.yes.length, no: v.no.length });
+}
+
+// What the game does next by itself, and when.
+function autoNext(room) {
+  const g = room.game;
+  if (!g || !g.auto) return null;
+  if (g.vote) return { at: g.vote.endsAt, run: () => settleVote(room) };
+  switch (g.phase) {
+    case 'read': return g.readEndsAt ? { at: g.readEndsAt, run: () => openBuzzers(room) } : null;
+    case 'answer': case 'ddAnswer': return g.answerEndsAt ? { at: g.answerEndsAt, run: () => autoJudge(room) } : null;
+    case 'dd': return g.ddEndsAt && g.dd ? { at: g.ddEndsAt, run: () => ddWager(room, g.dd.pid, DD_MIN) } : null;
+    case 'reveal': return g.revealEndsAt ? { at: g.revealEndsAt, run: () => doContinue(room) } : null;
+    case 'final': {
+      const f = g.final;
+      if (f.stage === 'wager' && f.wagerEndsAt) return { at: f.wagerEndsAt, run: () => finalShowClue(room) };
+      if (f.stage === 'reveal' && f.stepAt) return { at: f.stepAt, run: () => autoFinalStep(room) };
+      return null;
+    }
+  }
+  return null;
+}
+
+function armAuto(room) {
+  clearTimeout(room.autoTimer); room.autoTimer = null;
+  const n = autoNext(room);
+  if (!n) return;
+  room.autoTimer = setTimeout(() => {
+    room.autoTimer = null;
+    if (rooms.get(room.code) !== room) return;
+    const now = autoNext(room);
+    if (!now) return;
+    if (now.at > Date.now() + 20) return armAuto(room);
+    try { now.run(); } catch (e) { console.error('auto step error', e); }
+    pushAll(room);
+  }, Math.max(0, n.at - Date.now()));
+}
+
+// After a restart or an undo, the game's own clocks get a moment's grace.
+function bumpAuto(g, ms) {
+  if (!g || !g.auto) return;
+  const at = Date.now() + ms;
+  for (const k of ['readEndsAt', 'answerEndsAt', 'ddEndsAt', 'revealEndsAt']) if (g[k]) g[k] = Math.max(g[k], at);
+  if (g.vote) g.vote.endsAt = Math.max(g.vote.endsAt, at);
+  if (g.final) for (const k of ['wagerEndsAt', 'stepAt']) if (g.final[k]) g.final[k] = Math.max(g.final[k], at);
+}
+
 /* ----------------------------------------------------------- host action */
+
+// What the players themselves may do when nobody is hosting.
+const PLAYER_ACTIONS = new Set(['start', 'settings', 'custom', 'endGame']);
 
 function hostAction(room, m) {
   const g = room.game;
@@ -778,7 +968,7 @@ function hostAction(room, m) {
         snapshot(room);
         const st = g.stats && g.stats[g.buzzed]; if (st) st.buzzes = Math.max(0, st.buzzes - 1);
         g.buzzed = null; g.phase = 'buzz'; g.open = true; g.openedAt = Date.now();
-        g.windowEndsAt = room.settings.buzzSecs ? Date.now() + room.settings.buzzSecs * 1000 : null;
+        g.windowEndsAt = windowEnd(room);
         armTimer(room);
         fx(room, 'rebuzz');
       }
@@ -822,6 +1012,7 @@ function hostAction(room, m) {
         // A clock that was running when the snapshot was taken gets fresh time rather than none.
         if (gg.phase === 'buzz' && gg.windowEndsAt) { gg.openedAt = Date.now(); gg.windowEndsAt = Date.now() + (room.settings.buzzSecs || 5) * 1000; }
         if (gg.phase === 'final' && gg.final && gg.final.stage === 'clue') gg.final.endsAt = Math.max(gg.final.endsAt || 0, Date.now() + 5000);
+        bumpAuto(gg, 5000);
         armTimer(room);
         fx(room, 'undo');
       }
@@ -866,8 +1057,21 @@ function publicState(room) {
       result: g.result,                               // includes the response once a clue is over
       dd: g.dd ? { pid: g.dd.pid, max: g.dd.max, min: DD_MIN, wager: g.phase === 'ddAnswer' || g.phase === 'reveal' ? g.dd.wager : null } : null,
       final: null, winner: g.winner, note: g.note || null,
-      awards: g.phase === 'gameOver' ? awards(room) : null
+      awards: g.phase === 'gameOver' ? awards(room) : null,
+      auto: !!g.auto
     };
+    if (g.auto) {
+      // No host: the screens also show what the answering player types, the last call, and any challenge.
+      const answering = g.phase === 'answer' || g.phase === 'ddAnswer';
+      s.game.typed = answering ? g.typed || '' : null;
+      s.game.answerTotal = answering && g.answerEndsAt ? (g.phase === 'answer' ? TYPE_SECS * 1000 : null) : null;
+      s.game.readLeft = g.phase === 'read' && g.readEndsAt ? Math.max(0, g.readEndsAt - Date.now()) : null;
+      s.game.last = g.last;
+      s.game.misses = g.phase === 'reveal' ? g.misses : [];
+      s.game.revealLeft = g.phase === 'reveal' && g.revealEndsAt ? Math.max(0, g.revealEndsAt - Date.now()) : null;
+      const v = g.vote;
+      s.game.vote = v ? { pid: v.pid, text: v.text, value: v.value, kind: v.kind, voters: v.voters, yes: v.yes.length, no: v.no.length, voted: v.yes.concat(v.no), left: Math.max(0, v.endsAt - Date.now()) } : null;
+    }
     if (g.final) {
       const f = g.final, revealing = f.stage === 'reveal' || f.stage === 'done';
       const cur = revealing ? f.order[f.idx] : null;
@@ -878,6 +1082,9 @@ function publicState(room) {
         players: f.players, locked: f.locked,
         left: f.stage === 'clue' && f.endsAt ? Math.max(0, f.endsAt - Date.now()) : null,
         order: f.order, idx: f.idx, step: f.step, cur,
+        miss: g.auto && f.miss ? f.miss : null,
+        // With no host, the response is shown during the reveal: there is nobody to judge from it.
+        autoResponse: g.auto && revealing && f.step >= 1 ? f.r : null,
         // Each player's answer and wager come out one at a time, in order.
         shown: f.order.map((pid, i) => {
           const done = i < f.idx || f.stage === 'done';
@@ -915,6 +1122,12 @@ function stateFor(room, pub, p) {
     s.me.tried = g.tried.includes(p.id);
     s.me.answering = g.buzzed === p.id || (g.phase === 'ddAnswer' && g.dd && g.dd.pid === p.id);
     s.me.wagering = g.phase === 'dd' && g.dd && g.dd.pid === p.id;
+    if (g.auto) {
+      const f = g.final;
+      s.me.canChallenge = !g.vote && ((g.phase === 'reveal' && g.misses.some(m => m.pid === p.id && !m.challenged)) ||
+        (!!f && f.stage === 'reveal' && f.step === 2 && !!f.miss && f.miss.pid === p.id && !f.miss.challenged));
+      s.me.canVote = !!g.vote && g.vote.voters.includes(p.id) && !g.vote.yes.includes(p.id) && !g.vote.no.includes(p.id);
+    }
     if (g.final) {
       const f = g.final;
       s.me.final = { in: f.players.includes(p.id), wager: f.wagers[p.id], answer: f.answers[p.id] || '', locked: !!f.locked[p.id] };
@@ -953,6 +1166,7 @@ function pushAll(room) {
   for (const p of room.players.values()) {
     if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify({ t: 'state', s: stateFor(room, pub, p) }));
   }
+  armAuto(room);
   queueBackup(room);
 }
 
@@ -966,7 +1180,7 @@ function dropPlayer(room, p, kicked) {
   const g = room.game;
   if (g && room.order.length) {
     if (g.control === p.id && g.phase === 'pick') g.control = room.order[0];
-    if (g.buzzed === p.id) { g.buzzed = null; g.phase = 'buzz'; g.open = true; g.openedAt = Date.now(); g.windowEndsAt = room.settings.buzzSecs ? Date.now() + room.settings.buzzSecs * 1000 : null; armTimer(room); }
+    if (g.buzzed === p.id) { g.buzzed = null; g.phase = 'buzz'; g.open = true; g.openedAt = Date.now(); g.windowEndsAt = windowEnd(room); armTimer(room); }
     if (g.final) { g.final.players = g.final.players.filter(id => id !== p.id); g.final.order = g.final.order.filter(id => id !== p.id); if (g.final.idx >= g.final.order.length && g.final.stage === 'reveal') { g.final.stage = 'done'; endGame(room, null); } }
   }
   if (p.ws) {
@@ -1053,6 +1267,9 @@ function onMessage(ws, m) {
 
   if (ws.display) {
     if (m.t === 'custom' && ws.admin && !room.game) { room.custom = cleanCustom(m.custom); pushAll(room); }
+    // No host: the TV has finished reading the clue out loud, so the buzzers open.
+    if (m.t === 'readDone' && ws.admin && room.game && room.game.auto && room.game.phase === 'read' && room.game.cur &&
+        room.game.cur.cat === m.cat && room.game.cur.row === m.row) { openBuzzers(room); pushAll(room); }
     return;
   }
 
@@ -1071,6 +1288,7 @@ function onMessage(ws, m) {
       }
       break;
     case 'host': {
+      if (m.on && g && g.auto) { send(ws, { t: 'error', msg: 'This game is running without a host. You can host the next one.' }); break; }
       if (m.on) {
         const cur = room.hostId && room.players.get(room.hostId);
         if (cur && cur.id !== p.id && cur.connected) { send(ws, { t: 'error', msg: cur.name + ' is already the host.' }); break; }
@@ -1089,7 +1307,19 @@ function onMessage(ws, m) {
       break;
     case 'fAnswer': if (g && g.final) finalAnswer(room, p.id, m.text, !!m.lock); break;
     case 'leave': dropPlayer(room, p, false); break;
-    case 'h': if (p.isHost) hostAction(room, m); break;
+    case 'h':
+      if (p.isHost) hostAction(room, m);
+      // No host: the players run the lobby themselves, and any of them can end the game.
+      else if (room.order.includes(p.id) && (g ? g.auto : !room.hostId) && PLAYER_ACTIONS.has(m.a)) hostAction(room, m);
+      break;
+    case 'answer':                                 // no host: the buzzing player types their answer
+      if (g && g.auto && ((g.phase === 'answer' && g.buzzed === p.id) || (g.phase === 'ddAnswer' && g.dd && g.dd.pid === p.id))) {
+        g.typed = clean(m.text, 80);
+        if (m.lock) autoJudge(room);
+      } else return;
+      break;
+    case 'challenge': startChallenge(room, p); break;
+    case 'vote': if (g && g.vote) castVote(room, p, !!m.yes); break;
     default: return;
   }
   pushAll(room);
@@ -1131,7 +1361,7 @@ setInterval(() => {
   }
   const now = Date.now();
   for (const [code, room] of rooms) {
-    if (now - room.touched > ROOM_IDLE_MS) { clearTimer(room); clearTimeout(room.backupTimer); clearTimeout(room.tidyTimer); rooms.delete(code); }
+    if (now - room.touched > ROOM_IDLE_MS) { clearTimer(room); clearTimeout(room.backupTimer); clearTimeout(room.tidyTimer); clearTimeout(room.autoTimer); rooms.delete(code); }
   }
 }, 30000);
 

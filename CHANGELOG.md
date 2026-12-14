@@ -6,6 +6,18 @@ glance which version a screen is running.
 
 Times are Pacific.
 
+## 1.8 · December 14, 2026
+
+**Play without a host**
+- Nobody has to host any more. If nobody taps "Be the host", any player can set up the game and tap **Start without a host**. Hosting works exactly as before when someone does host.
+- **The TV reads each clue out loud**, using the computer's built-in voice, and the buzzers open the moment it finishes, like on the show. Buzzing early still locks you out for a quarter second. Keep the TV's sound on.
+- **Whoever buzzes types their answer** on their phone (15 seconds; whatever is typed when the clock runs out counts). Everyone sees it appear on the TV as it's typed.
+- **The game checks the answer** the way a fair host would: "what is" doesn't matter, nor do capitals, "a"/"the", small typos, plurals, or "7" against "seven". A last name is enough for a person ("Grant" for Ulysses S. Grant), and either half of a response with a part in brackets counts ("Tylenol" for "Acetaminophen (Tylenol)").
+- **Think you were robbed?** Once the clue is over, anyone marked wrong can tap **I was right! Ask the table**. Everyone else votes on their phone (12 seconds). More yes than no and the call is overturned: the money comes back plus the clue's value, and if nobody else got it, the board too. A tie or no votes and the call stands. Final answers can be challenged the same way.
+- The rest runs itself: the response stays up for a few seconds after each clue and the board comes back; Daily Double wagers have 30 seconds (then it's the $5 minimum) and the TV reads the clue once the wager is in; Final shows the clue as soon as every wager is in (or after a minute), the 30-second clock starts after the TV reads it, and the answers are revealed and judged one by one, lowest score first.
+- Any player can end a hostless game, or take everyone back to the lobby when it's over.
+- Rules, scoring, Daily Doubles and Final are unchanged.
+
 ## 1.7 · December 11, 2026
 
 **Phones**

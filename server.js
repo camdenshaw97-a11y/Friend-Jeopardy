@@ -16,6 +16,7 @@ const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
 const BANK = require('./clues');
+const Profiles = require('./profiles');
 const { isRight } = require('./judge');
 
 const PORT = process.env.PORT || 3000;
@@ -291,7 +292,7 @@ const pname = (room, id) => { const p = room.players.get(id); return p ? p.name 
 function packRoom(room, lean) {
   const data = {
     v: BACKUP_V, at: Date.now(), code: room.code, adminToken: room.adminToken,
-    players: [...room.players.values()].map(p => ({ id: p.id, token: p.token, name: p.name, isHost: p.isHost })),
+    players: [...room.players.values()].map(p => ({ id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '' })),
     order: room.order, hostId: room.hostId, settings: room.settings, custom: room.custom, used: [...room.used],
     game: room.game, history: lean ? [] : room.history, fxSeq: room.fxSeq
   };
@@ -341,7 +342,7 @@ function restoreRoom(blob, code, token, idle) {
     game: d.game, history: d.history || [], fx: [], fxSeq: (d.fxSeq || 0) + 50, timer: null
   };
   const hold = Date.now() + SEAT_HOLD_MS;
-  for (const p of d.players) room.players.set(p.id, { id: p.id, token: p.token, name: p.name, isHost: p.isHost, connected: false, ws: null, hold, lockedUntil: 0 });
+  for (const p of d.players) room.players.set(p.id, { id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '', connected: false, ws: null, hold, lockedUntil: 0 });
   const g = room.game;
   const used = Math.max(0, Math.min(Number(idle) || 0, 10 * 60 * 1000));
   if (g) {
@@ -509,7 +510,7 @@ function startGame(room) {
   room.game = {
     phase: 'pick', round: 1, scores, control: ids[crypto.randomInt(ids.length)],
     drawn: [], board: null, cur: null, open: false, openedAt: null, buzzed: null, tried: [], windowEndsAt: null,
-    result: null, dd: null, final: null, winner: null, stats: {}, played: 0,
+    result: null, dd: null, final: null, winner: null, stats: {}, played: 0, gid: rid(),
     auto, typed: '', misses: [], vote: null, last: null
   };
   room.game.board = buildBoard(room, 1);
@@ -719,6 +720,24 @@ function endGame(room, note) {
   g.winner = top > 0 || !note ? leaders : [];
   g.note = note || null;
   fx(room, 'win', { names: g.winner.map(id => pname(room, id)), tie: g.winner.length > 1 });
+  reportProfiles(room);
+}
+// Save the game to the stats of contestants who played as their Game Night profile (not the host).
+// Saved once per game, even if the host undoes past the end and finishes it again.
+function reportProfiles(room) {
+  const g = room.game;
+  if (!g || (g.gid && room.reported === g.gid)) return;
+  room.reported = g.gid || true;
+  const ids = contestants(room), score = id => g.scores[id] || 0;
+  Profiles.report({
+    game: 'jeopardy', room: room.code, kind: 'versus', bots: false, humans: ids.length, meta: { hosted: !g.auto },
+    players: ids.map(id => {
+      const p = room.players.get(id), st = (g.stats && g.stats[id]) || {};
+      const s = { money: score(id), right: st.right || 0, wrong: st.wrong || 0, buzzes: st.buzzes || 0, dd: st.dd || 0 };
+      if (st.fastest != null) s.fastest = Math.round(st.fastest / 10) / 100;
+      return { gnp: p && p.gnp, won: g.winner.includes(id), score: score(id), place: 1 + ids.filter(x => score(x) > score(id)).length, stats: s };
+    })
+  });
 }
 
 /* ---------------------------------------------------------- daily double */
@@ -1248,6 +1267,7 @@ function onMessage(ws, m) {
       p = { id: rid(6), token: rid(), name, isHost: false, connected: true, ws: null, lockedUntil: 0 };
       room.players.set(p.id, p);
     }
+    p.gnp = Profiles.token(m.gnp) || p.gnp || '';
     attach(ws, room, p);
     send(ws, { t: 'joined', code: room.code, token: p.token, id: p.id });
     return pushAll(room);
@@ -1257,6 +1277,7 @@ function onMessage(ws, m) {
     const room = rooms.get(clean(m.code, 4).toUpperCase());
     const p = room && [...room.players.values()].find(x => x.token === m.token);
     if (!p) return send(ws, { t: 'error', code: 'noroom', msg: 'That game has ended.', wait: !room && justStarted() });
+    if (Profiles.token(m.gnp)) p.gnp = Profiles.token(m.gnp);
     attach(ws, room, p);
     send(ws, { t: 'joined', code: room.code, token: p.token, id: p.id });
     return pushAll(room);

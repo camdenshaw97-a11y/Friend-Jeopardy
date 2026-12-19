@@ -24,7 +24,7 @@ const PUB_DIR = path.join(__dirname, 'public');
 const FLAT = !fs.existsSync(path.join(PUB_DIR, 'index.html'));
 const PUB = FLAT ? __dirname : PUB_DIR;
 // Only the page files are ever handed to a browser: the clues and the server code stay here.
-const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'editor.js', 'style.css', 'anton.woff2', 'lobby.mp3', 'think.mp3']);
+const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'phones.js', 'editor.js', 'style.css', 'anton.woff2', 'lobby.mp3', 'think.mp3']);
 // The walkthrough video has a page of its own. Nothing in the game links to it, and its files
 // (promo.html, promo.mp4, promo.jpg) are only ever served under this address.
 const PROMOS = {
@@ -40,7 +40,7 @@ const MIME = {
 // ask for the current one, so a screen left open across an update reloads itself.
 const BUILD = (() => {
   const h = crypto.createHash('sha1');
-  for (const f of ['index.html', 'tv.html', 'common.js', 'editor.js', 'style.css']) {
+  for (const f of ['index.html', 'tv.html', 'common.js', 'phones.js', 'editor.js', 'style.css']) {
     try { h.update(fs.readFileSync(path.join(PUB, f))); } catch (e) { /* missing file: nothing to add */ }
   }
   return h.digest('hex').slice(0, 12);
@@ -291,7 +291,7 @@ const pname = (room, id) => { const p = room.players.get(id); return p ? p.name 
 
 function packRoom(room, lean) {
   const data = {
-    v: BACKUP_V, at: Date.now(), code: room.code, adminToken: room.adminToken,
+    v: BACKUP_V, at: Date.now(), code: room.code, adminToken: room.adminToken, phones: !!room.phones,
     players: [...room.players.values()].map(p => ({ id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '' })),
     order: room.order, hostId: room.hostId, settings: room.settings, custom: room.custom, used: [...room.used],
     game: room.game, history: lean ? [] : room.history, fxSeq: room.fxSeq
@@ -341,6 +341,7 @@ function restoreRoom(blob, code, token, idle) {
     custom: cleanCustom(d.custom), used: new Set(d.used),
     game: d.game, history: d.history || [], fx: [], fxSeq: (d.fxSeq || 0) + 50, timer: null
   };
+  room.phones = !!d.phones;
   const hold = Date.now() + SEAT_HOLD_MS;
   for (const p of d.players) room.players.set(p.id, { id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '', connected: false, ws: null, hold, lockedUntil: 0 });
   const g = room.game;
@@ -1052,7 +1053,7 @@ function publicState(room) {
   const g = room.game;
   const pl = id => { const p = room.players.get(id); return p ? { id: p.id, name: p.name, on: p.connected } : null; };
   const s = {
-    code: room.code,
+    code: room.code, phones: !!room.phones,
     phase: g ? g.phase : 'lobby',
     players: contestants(room).map(pl).filter(Boolean),
     host: room.hostId ? pl(room.hostId) : null,
@@ -1232,6 +1233,7 @@ function onMessage(ws, m) {
 
   if (m.t === 'create') {
     const room = newRoom();
+    room.phones = !!m.phones;                        // started on a phone, with no TV (phones.js)
     if (Array.isArray(m.used)) for (const id of m.used.slice(-3000)) if (typeof id === 'string' && id) room.used.add(id.slice(0, 160));
     room.custom = cleanCustom(m.custom);
     showOn(ws, room, true);

@@ -6,6 +6,11 @@ glance which version a screen is running.
 
 Times are Pacific.
 
+## 1.12 · December 23, 2026
+
+- **Black Pack** (new pack, 16 categories and 4 Finals): WHO MADE THE POTATO SALAD?, CARD TABLE TALK, MAMA SAID, HAIR APPARENT and more. Food, family, church, hair, music, TV and sayings, with just a little history. It is written to be funny and playable for the whole table, whoever is sitting at it.
+- It has enough categories to fill a whole game by itself. Like every pack except General, it is off until you switch it on.
+
 ## 1.11 · December 19, 2026
 
 - **Phones only.** No TV needed any more. On the join screen, type your name and tap **No TV? Start a phones-only game**: that phone starts the room and joins it, and everyone else joins with its code as usual.

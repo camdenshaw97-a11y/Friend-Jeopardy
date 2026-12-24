@@ -51,7 +51,7 @@ a hosted game. Any player can end the game.
 ## Host tools
 
 - **Clue packs** (in the lobby): General, Sports, Movies/TV/Music, Food & Drink, Science &
-  Nature, History & Geography, Pop Culture & Tech, Words & Wordplay, Holidays & Family, and an
+  Nature, History & Geography, Pop Culture & Tech, Words & Wordplay, Holidays & Family, Black Pack, and an
   adults-only Late Night pack. Switch on any mix. A game draws 12 categories and one Final clue from them.
 - **No repeats**: a category does not come back until every other category in the packs you
   have on has been played, within a game and across games. The TV remembers what it has shown.

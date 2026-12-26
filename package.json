@@ -1,12 +1,12 @@
 {
   "name": "friend-jeopardy",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "A quiz-show party game: the board on the TV, a buzzer on every phone, and the host running it from theirs.",
   "main": "server.js",
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node test/judge.js && node test/play.js && node test/auto.js"
+    "test": "node test/judge.js && node test/play.js && node test/auto.js && node test/admin.js"
   },
   "engines": {
     "node": ">=18"

@@ -6,9 +6,23 @@
   // Change this to rename the game everywhere.
   F.TITLE = 'FRIEND JEOPARDY';
   // Shown small on the start screens. Goes up with every change; CHANGELOG.md says what each one was.
-  F.VERSION = '1.12';
+  F.VERSION = '1.13';
   // Shown in the TV lobby while lobby.mp3 is playing (if you add one). Leave empty for no credit line.
   F.MUSIC_CREDIT = '';
+
+  // The logo mark: a tile off the board, with a gold question mark. Drawn here so both pages share it.
+  F.mark = function (cls) {
+    return '<svg class="mark ' + (cls || '') + '" viewBox="0 0 136 112" aria-hidden="true"><rect x="3" y="8" width="130" height="101" rx="13" fill="#000"/><rect x="3" y="3" width="130" height="101" rx="13" fill="#f5c542" stroke="#000" stroke-width="5"/>' +
+      '<rect x="14" y="14" width="108" height="79" rx="5" fill="#060ce9" stroke="#000" stroke-width="5"/><path d="M17 17h102v14L17 62z" fill="#fff" opacity=".13"/>' +
+      '<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M53 41c1-10 8-14 16-14 9 0 16 5 16 13 0 11-15 11-15 24" stroke="#000" stroke-width="19"/><path d="M70 80v.1" stroke="#000" stroke-width="20"/>' +
+      '<path d="M53 41c1-10 8-14 16-14 9 0 16 5 16 13 0 11-15 11-15 24" stroke="#f5c542" stroke-width="10"/><path d="M70 80v.1" stroke="#f5c542" stroke-width="12"/></g></svg>';
+  };
+  // FRIEND in white, JEOPARDY in gold
+  F.wordmark = function (n) {
+    var words = F.TITLE.split(' ');
+    n.innerHTML = words.map(function (w, i) { return '<span' + (i === words.length - 1 ? ' class="hi"' : '') + '>' + F.esc(w) + '</span>'; }).join('');
+    n.setAttribute('aria-label', F.TITLE);
+  };
 
   F.$ = function (sel, root) { return (root || document).querySelector(sel); };
   F.esc = function (s) {
@@ -422,7 +436,7 @@
 (function () {
   'use strict';
   var HUB = 'https://friendgamenight.onrender.com/';
-  var GN = { phone: 'top-left', tv: 'top-center', dock: '.view.on .bar > :first-child', before: '', cls: '' };
+  var GN = { phone: 'top-left', tv: 'top-center', dock: '.view.on .bar-l', before: '', cls: '' };
   // phone/tv: top-left, top-center, top-right, bottom-left… for the loose button.
   // dock: selectors (comma = try in order) for a bar on the phone page to sit in; before: put it
   // in front of this child (else first); cls: the game's own small round button class.

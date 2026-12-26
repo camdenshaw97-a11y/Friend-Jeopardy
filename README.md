@@ -48,6 +48,13 @@ a hosted game. Any player can end the game.
   typed when the clock runs out counts. Answers are revealed from the lowest score up: the host
   shows the answer, judges it, then the wager is applied. Highest score wins.
 
+## Admin controls
+
+Any phone can open **≡**, then **Admin controls**, and unlock them with a PIN: pause, undo, skip,
+fix a score, rename or kick a player, hand the hosting to someone else, or end the game. Set the
+PIN as `ADMIN_PIN` on the server (on Render: Environment). It is never in the code, and with none
+set the panel stays locked.
+
 ## Host tools
 
 - **Clue packs** (in the lobby): General, Sports, Movies/TV/Music, Food & Drink, Science &

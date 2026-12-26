@@ -25,7 +25,7 @@ const PUB_DIR = path.join(__dirname, 'public');
 const FLAT = !fs.existsSync(path.join(PUB_DIR, 'index.html'));
 const PUB = FLAT ? __dirname : PUB_DIR;
 // Only the page files are ever handed to a browser: the clues and the server code stay here.
-const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'phones.js', 'party.js', 'editor.js', 'style.css', 'anton.woff2', 'outfit.woff2', 'lobby.mp3', 'think.mp3']);
+const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'guide.js', 'phones.js', 'party.js', 'editor.js', 'style.css', 'anton.woff2', 'outfit.woff2', 'lobby.mp3', 'think.mp3']);
 // The walkthrough video has a page of its own. Nothing in the game links to it, and its files
 // (promo.html, promo.mp4, promo.jpg) are only ever served under this address.
 const PROMOS = {
@@ -41,7 +41,7 @@ const MIME = {
 // ask for the current one, so a screen left open across an update reloads itself.
 const BUILD = (() => {
   const h = crypto.createHash('sha1');
-  for (const f of ['index.html', 'tv.html', 'common.js', 'phones.js', 'party.js', 'editor.js', 'style.css']) {
+  for (const f of ['index.html', 'tv.html', 'common.js', 'guide.js', 'phones.js', 'party.js', 'editor.js', 'style.css']) {
     try { h.update(fs.readFileSync(path.join(PUB, f))); } catch (e) { /* missing file: nothing to add */ }
   }
   return h.digest('hex').slice(0, 12);

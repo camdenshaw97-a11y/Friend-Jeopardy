@@ -6,6 +6,17 @@ glance which version a screen is running.
 
 Times are Pacific.
 
+## 1.14 · December 26, 2026
+
+**A walkthrough for first-time hosts**
+- The TV now walks people through the start, one step at a time: one person scans in first and picks host or player, then everyone else joins,
+  and it says who has to tap start. It leaves by itself when the game starts.
+- On phones, a card asks "Are you the host?" (having no host is still fine) and then says what to do
+  next, with a start button when the game is ready.
+- "Skip the walkthrough" (TV) and "Hide" (phone) are remembered. A small button brings it back.
+- Opening the TV page on a phone now offers to set that phone up as the TV, full screen, from Game Night.
+- It is the same file, guide.js, in every game. It only reads the lobby and presses its buttons.
+
 ## 1.13 · December 26, 2026
 
 **A new look, admin controls and a recap, to match the newer games**

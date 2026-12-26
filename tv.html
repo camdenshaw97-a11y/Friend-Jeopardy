@@ -453,7 +453,7 @@
     } else if (m.t === 'state') {
       if (!S) busy(null);
       var fresh = freshFx(m.s);
-      S = m.s;
+      S = m.s; window.__S = S;
       if (S.used) F.store.set('jep.used', S.used);
       render(fresh);
     }
@@ -889,5 +889,6 @@
   });
 })();
 </script>
+<script src="/guide.js" data-id="jeopardy" data-host="may"></script>
 </body>
 </html>

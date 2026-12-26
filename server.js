@@ -16,6 +16,7 @@ const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
 const BANK = require('./clues');
+const adminControls = require('./admin');
 const Profiles = require('./profiles');
 const { isRight } = require('./judge');
 
@@ -24,7 +25,7 @@ const PUB_DIR = path.join(__dirname, 'public');
 const FLAT = !fs.existsSync(path.join(PUB_DIR, 'index.html'));
 const PUB = FLAT ? __dirname : PUB_DIR;
 // Only the page files are ever handed to a browser: the clues and the server code stay here.
-const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'phones.js', 'editor.js', 'style.css', 'anton.woff2', 'lobby.mp3', 'think.mp3']);
+const PAGE_FILES = new Set(['index.html', 'tv.html', 'common.js', 'phones.js', 'party.js', 'editor.js', 'style.css', 'anton.woff2', 'outfit.woff2', 'lobby.mp3', 'think.mp3']);
 // The walkthrough video has a page of its own. Nothing in the game links to it, and its files
 // (promo.html, promo.mp4, promo.jpg) are only ever served under this address.
 const PROMOS = {
@@ -40,7 +41,7 @@ const MIME = {
 // ask for the current one, so a screen left open across an update reloads itself.
 const BUILD = (() => {
   const h = crypto.createHash('sha1');
-  for (const f of ['index.html', 'tv.html', 'common.js', 'phones.js', 'editor.js', 'style.css']) {
+  for (const f of ['index.html', 'tv.html', 'common.js', 'phones.js', 'party.js', 'editor.js', 'style.css']) {
     try { h.update(fs.readFileSync(path.join(PUB, f))); } catch (e) { /* missing file: nothing to add */ }
   }
   return h.digest('hex').slice(0, 12);
@@ -274,7 +275,9 @@ function newRoom() {
     history: [],
     fx: [],
     fxSeq: 0,
-    timer: null           // the one server clock: the buzz window, or the Final countdown
+    timer: null,          // the one server clock: the buzz window, or the Final countdown
+    paused: null,         // { at } while the game is paused: every clock is read as if it were still that moment
+    blocked: []           // names an admin kicked for good
   };
   rooms.set(room.code, room);
   return room;
@@ -292,7 +295,8 @@ const pname = (room, id) => { const p = room.players.get(id); return p ? p.name 
 function packRoom(room, lean) {
   const data = {
     v: BACKUP_V, at: Date.now(), code: room.code, adminToken: room.adminToken, phones: !!room.phones,
-    players: [...room.players.values()].map(p => ({ id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '' })),
+    players: [...room.players.values()].map(p => ({ id: p.id, token: p.token, name: p.name, isHost: p.isHost, admin: !!p.admin, gnp: p.gnp || '' })),
+    paused: room.paused, blocked: room.blocked,
     order: room.order, hostId: room.hostId, settings: room.settings, custom: room.custom, used: [...room.used],
     game: room.game, history: lean ? [] : room.history, fxSeq: room.fxSeq
   };
@@ -339,14 +343,15 @@ function restoreRoom(blob, code, token, idle) {
     code, adminToken: d.adminToken, touched: Date.now(), displays: new Set(), players: new Map(),
     order: d.order || [], hostId: d.hostId, settings: Object.assign({ packs: ['general'], useCustom: true, buzzSecs: 5, final: true, dd: true }, d.settings),
     custom: cleanCustom(d.custom), used: new Set(d.used),
-    game: d.game, history: d.history || [], fx: [], fxSeq: (d.fxSeq || 0) + 50, timer: null
+    game: d.game, history: d.history || [], fx: [], fxSeq: (d.fxSeq || 0) + 50, timer: null,
+    paused: d.game ? d.paused || null : null, blocked: d.blocked || []
   };
   room.phones = !!d.phones;
   const hold = Date.now() + SEAT_HOLD_MS;
-  for (const p of d.players) room.players.set(p.id, { id: p.id, token: p.token, name: p.name, isHost: p.isHost, gnp: p.gnp || '', connected: false, ws: null, hold, lockedUntil: 0 });
+  for (const p of d.players) room.players.set(p.id, { id: p.id, token: p.token, name: p.name, isHost: p.isHost, admin: !!p.admin, gnp: p.gnp || '', connected: false, ws: null, hold, lockedUntil: 0 });
   const g = room.game;
   const used = Math.max(0, Math.min(Number(idle) || 0, 10 * 60 * 1000));
-  if (g) {
+  if (g && !room.paused) {                   // a paused game's clocks are already standing still
     // Any clock stood still while the server was away: give it back its time, plus a moment to reconnect.
     if (g.phase === 'buzz' && g.windowEndsAt) { g.openedAt = Date.now(); g.windowEndsAt = Date.now() + Math.max(0, g.windowEndsAt - d.at - used) + RESTORE_GRACE_MS; }
     if (g.phase === 'final' && g.final && g.final.stage === 'clue' && g.final.endsAt) g.final.endsAt = Date.now() + Math.max(0, g.final.endsAt - d.at - used) + RESTORE_GRACE_MS;
@@ -455,7 +460,7 @@ function clearTimer(room) {
 function armTimer(room) {
   clearTimer(room);
   const g = room.game;
-  if (!g) return;
+  if (!g || room.paused) return;
   let at = null, what = null;
   if (g.phase === 'buzz' && g.windowEndsAt) { at = g.windowEndsAt; what = 'window'; }
   if (g.phase === 'final' && g.final && g.final.stage === 'clue' && g.final.endsAt) { at = g.final.endsAt; what = 'final'; }
@@ -504,6 +509,7 @@ function buildBoard(room, round) {
 function startGame(room) {
   const ids = contestants(room);
   if (!ids.length) return;
+  room.paused = null;
   const auto = !room.hostId;                 // nobody took the host's spot: the game runs itself
   room.history = [];
   const scores = {};
@@ -512,7 +518,9 @@ function startGame(room) {
     phase: 'pick', round: 1, scores, control: ids[crypto.randomInt(ids.length)],
     drawn: [], board: null, cur: null, open: false, openedAt: null, buzzed: null, tried: [], windowEndsAt: null,
     result: null, dd: null, final: null, winner: null, stats: {}, played: 0, gid: rid(),
-    auto, typed: '', misses: [], vote: null, last: null
+    auto, typed: '', misses: [], vote: null, last: null,
+    marks: [],                        // the scores at the end of each round, for the recap
+    log: []                           // one line per clue played: who got it, who missed it
   };
   room.game.board = buildBoard(room, 1);
   fx(room, 'start');
@@ -522,6 +530,16 @@ function startGame(room) {
 const curClue = g => (g && g.cur && g.board ? g.board[g.cur.cat].clues[g.cur.row] : null);
 const boardDone = g => g.board.every(c => c.clues.every(q => q.done));
 const roundMax = g => VALUES[g.round - 1][4];
+
+// The recap's line for the clue on screen. It fills in as people answer.
+function logLine(room) {
+  const g = room.game, q = curClue(g);
+  if (!g.log) g.log = [];
+  let l = g.log.find(x => x.round === g.round && x.at === g.cur.cat + ':' + g.cur.row);
+  if (!l) g.log.push(l = { round: g.round, at: g.cur.cat + ':' + g.cur.row, cat: g.board[g.cur.cat].name, value: q.value, dd: !!q.dd, r: q.r, right: null, wrong: [] });
+  return l;
+}
+function mark(room, name) { const g = room.game; (g.marks || (g.marks = [])).push({ name, scores: Object.assign({}, g.scores) }); }
 
 function pickClue(room, cat, row, by) {
   const g = room.game;
@@ -602,6 +620,7 @@ function judge(room, correct, text) {
     g.tried.push(pid);
     if (correct) {
       g.scores[pid] += q.value; if (st) { st.right++; st.won += q.value; }
+      logLine(room).right = pid;
       g.control = pid; q.done = true; g.played++;
       g.result = { pid, correct: true, value: q.value, r: q.r };
       fx(room, 'right', { name: pname(room, pid), value: q.value, cat: g.cur.cat, row: g.cur.row, text: g.auto ? text || '' : undefined });
@@ -616,6 +635,7 @@ function judge(room, correct, text) {
       }
     } else {
       g.scores[pid] -= q.value; if (st) st.wrong++;
+      logLine(room).wrong.push(pid);
       fx(room, 'wrong', { name: pname(room, pid), value: q.value, text: g.auto ? text || '' : undefined });
       const left = contestants(room).filter(id => !g.tried.includes(id));
       g.buzzed = null;
@@ -631,6 +651,7 @@ function judge(room, correct, text) {
     const pid = g.dd.pid, st = stat(room, pid), w = g.dd.wager;
     if (correct) { g.scores[pid] += w; if (st) { st.right++; st.won += w; if (w > st.bigWin) st.bigWin = w; } }
     else { g.scores[pid] -= w; if (st) st.wrong++; }
+    const line = logLine(room); line.value = w; if (correct) line.right = pid; else line.wrong.push(pid);
     q.done = true; g.played++;
     g.result = { pid, correct, value: w, dd: true, r: q.r };
     fx(room, correct ? 'right' : 'wrong', { name: pname(room, pid), value: w, dd: true, text: g.auto ? text || '' : undefined });
@@ -651,6 +672,7 @@ function reveal(room, why) {
   const g = room.game, q = curClue(g);
   if (!g || !q) return;
   clearTimer(room);
+  if (why !== 'skip') logLine(room);
   q.done = true; g.played++;
   g.phase = 'reveal'; g.open = false; g.buzzed = null; g.windowEndsAt = null;
   g.result = { pid: null, correct: false, value: q.value, why, r: q.r };
@@ -691,6 +713,7 @@ function lowestScorer(room) {
 
 function nextRound(room) {
   const g = room.game;
+  mark(room, g.round === 1 ? 'Round one' : 'Double');
   if (g.round === 1) {
     g.round = 2;
     g.board = buildBoard(room, 2);
@@ -713,6 +736,8 @@ function nextRound(room) {
 function endGame(room, note) {
   const g = room.game;
   clearTimer(room);
+  const stage = ['Round one', 'Double', 'Final'][g.round - 1];
+  if (!(g.marks || []).some(x => x.name === stage)) mark(room, stage);     // the Final, or a game called early
   g.phase = 'gameOver'; g.cur = null; g.dd = null; g.result = null;
   const ids = contestants(room);
   let top = -Infinity;
@@ -895,6 +920,7 @@ function settleVote(room) {
     if (upheld) {
       g.scores[v.pid] += 2 * v.value;
       if (st) { st.wrong = Math.max(0, st.wrong - 1); st.right++; st.won += v.value; if (v.dd && v.value > st.bigWin) st.bigWin = v.value; }
+      if (g.cur) { const l = logLine(room); l.wrong = l.wrong.filter(id => id !== v.pid); l.also = (l.also || []).concat(v.pid); }
       if (!g.result || g.result.why !== 'right') g.control = v.pid;    // nobody else got it: the board is theirs
     }
     g.revealEndsAt = Math.max(g.revealEndsAt || 0, Date.now() + 3000 * AUTO_T);
@@ -905,7 +931,7 @@ function settleVote(room) {
 // What the game does next by itself, and when.
 function autoNext(room) {
   const g = room.game;
-  if (!g || !g.auto) return null;
+  if (!g || !g.auto || room.paused) return null;
   if (g.vote) return { at: g.vote.endsAt, run: () => settleVote(room) };
   switch (g.phase) {
     case 'read': return g.readEndsAt ? { at: g.readEndsAt, run: () => openBuzzers(room) } : null;
@@ -946,6 +972,42 @@ function bumpAuto(g, ms) {
   if (g.final) for (const k of ['wagerEndsAt', 'stepAt']) if (g.final[k]) g.final[k] = Math.max(g.final[k], at);
 }
 
+/* ----------------------------------------------------------------- pause */
+
+// Stops every clock where it is. On resume, all of them move along by however long the break was.
+function setPaused(room, on) {
+  const g = room.game;
+  if (!g || !!room.paused === on || (on && g.phase === 'gameOver')) return;
+  if (on) {
+    room.paused = { at: Date.now() };
+    clearTimer(room);
+    clearTimeout(room.autoTimer); room.autoTimer = null;
+  } else {
+    const gap = Date.now() - room.paused.at;
+    for (const k of ['openedAt', 'windowEndsAt', 'readEndsAt', 'answerEndsAt', 'ddEndsAt', 'revealEndsAt']) if (g[k]) g[k] += gap;
+    if (g.vote) g.vote.endsAt += gap;
+    if (g.final) for (const k of ['endsAt', 'wagerEndsAt', 'stepAt']) if (g.final[k]) g.final[k] += gap;
+    // With no host, the TV starts reading the clue again from the top.
+    if (g.auto && g.phase === 'read' && g.cur) g.readEndsAt = Date.now() + Math.round(readMs(curClue(g).c) * 1.6 + 2500 * AUTO_T);
+    room.paused = null;
+    armTimer(room);
+  }
+  fx(room, on ? 'pause' : 'resume');
+}
+
+// Stop here: the scores as they stand decide it.
+function callGame(room) {
+  const g = room.game;
+  if (!g || g.phase === 'gameOver') return;
+  setPaused(room, false);
+  snapshot(room);
+  g.open = false; g.buzzed = null; g.vote = null;
+  endGame(room, null);
+}
+
+// What still works while the game is paused.
+const WHILE_PAUSED = new Set(['settings', 'kick', 'rename', 'adjust', 'endGame']);
+
 /* ----------------------------------------------------------- host action */
 
 // What the players themselves may do when nobody is hosting.
@@ -953,6 +1015,7 @@ const PLAYER_ACTIONS = new Set(['start', 'settings', 'custom', 'endGame']);
 
 function hostAction(room, m) {
   const g = room.game;
+  if (room.paused && !WHILE_PAUSED.has(m.a)) return;
   switch (m.a) {
     case 'start': if (!g) startGame(room); break;
     case 'settings':
@@ -1039,7 +1102,7 @@ function hostAction(room, m) {
       break;
     case 'endGame':
       clearTimer(room);
-      room.game = null; room.history = [];
+      room.game = null; room.history = []; room.paused = null;
       fx(room, 'lobby');
       break;
   }
@@ -1050,11 +1113,11 @@ function hostAction(room, m) {
 const money = n => (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US');
 
 function publicState(room) {
-  const g = room.game;
+  const g = room.game, now = room.paused ? room.paused.at : Date.now();
   const pl = id => { const p = room.players.get(id); return p ? { id: p.id, name: p.name, on: p.connected } : null; };
   const s = {
     code: room.code, phones: !!room.phones,
-    phase: g ? g.phase : 'lobby',
+    phase: g ? g.phase : 'lobby', paused: !!room.paused,
     players: contestants(room).map(pl).filter(Boolean),
     host: room.hostId ? pl(room.hostId) : null,
     settings: room.settings,
@@ -1072,12 +1135,13 @@ function publicState(room) {
       board: g.board ? g.board.map(c => ({ name: c.name, pack: packName(c.pack), clues: c.clues.map(x => ({ value: x.value, done: x.done })) })) : null,
       cur: g.cur ? { cat: g.cur.cat, row: g.cur.row, value: q.value, category: g.board[g.cur.cat].name, text: showClue ? q.c : null, dd: !!q.dd } : null,
       open: g.open, buzzed: g.buzzed, tried: g.tried,
-      windowLeft: g.phase === 'buzz' && g.windowEndsAt ? Math.max(0, g.windowEndsAt - Date.now()) : null,
-      answerLeft: (g.phase === 'answer' || g.phase === 'ddAnswer') && g.answerEndsAt ? Math.max(0, g.answerEndsAt - Date.now()) : null,
+      windowLeft: g.phase === 'buzz' && g.windowEndsAt ? Math.max(0, g.windowEndsAt - now) : null,
+      answerLeft: (g.phase === 'answer' || g.phase === 'ddAnswer') && g.answerEndsAt ? Math.max(0, g.answerEndsAt - now) : null,
       result: g.result,                               // includes the response once a clue is over
       dd: g.dd ? { pid: g.dd.pid, max: g.dd.max, min: DD_MIN, wager: g.phase === 'ddAnswer' || g.phase === 'reveal' ? g.dd.wager : null } : null,
       final: null, winner: g.winner, note: g.note || null,
       awards: g.phase === 'gameOver' ? awards(room) : null,
+      marks: g.marks || [], log: g.phase === 'gameOver' ? g.log || [] : null,
       auto: !!g.auto
     };
     if (g.auto) {
@@ -1085,12 +1149,12 @@ function publicState(room) {
       const answering = g.phase === 'answer' || g.phase === 'ddAnswer';
       s.game.typed = answering ? g.typed || '' : null;
       s.game.answerTotal = answering && g.answerEndsAt ? (g.phase === 'answer' ? TYPE_SECS * 1000 : null) : null;
-      s.game.readLeft = g.phase === 'read' && g.readEndsAt ? Math.max(0, g.readEndsAt - Date.now()) : null;
+      s.game.readLeft = g.phase === 'read' && g.readEndsAt ? Math.max(0, g.readEndsAt - now) : null;
       s.game.last = g.last;
       s.game.misses = g.phase === 'reveal' ? g.misses : [];
-      s.game.revealLeft = g.phase === 'reveal' && g.revealEndsAt ? Math.max(0, g.revealEndsAt - Date.now()) : null;
+      s.game.revealLeft = g.phase === 'reveal' && g.revealEndsAt ? Math.max(0, g.revealEndsAt - now) : null;
       const v = g.vote;
-      s.game.vote = v ? { pid: v.pid, text: v.text, value: v.value, kind: v.kind, voters: v.voters, yes: v.yes.length, no: v.no.length, voted: v.yes.concat(v.no), left: Math.max(0, v.endsAt - Date.now()) } : null;
+      s.game.vote = v ? { pid: v.pid, text: v.text, value: v.value, kind: v.kind, voters: v.voters, yes: v.yes.length, no: v.no.length, voted: v.yes.concat(v.no), left: Math.max(0, v.endsAt - now) } : null;
     }
     if (g.final) {
       const f = g.final, revealing = f.stage === 'reveal' || f.stage === 'done';
@@ -1100,7 +1164,7 @@ function publicState(room) {
         text: f.stage === 'wager' ? null : f.c,
         response: f.stage === 'done' ? f.r : null,          // the correct response waits until everyone has been judged
         players: f.players, locked: f.locked,
-        left: f.stage === 'clue' && f.endsAt ? Math.max(0, f.endsAt - Date.now()) : null,
+        left: f.stage === 'clue' && f.endsAt ? Math.max(0, f.endsAt - now) : null,
         order: f.order, idx: f.idx, step: f.step, cur,
         miss: g.auto && f.miss ? f.miss : null,
         // With no host, the response is shown during the reveal: there is nobody to judge from it.
@@ -1134,6 +1198,7 @@ function stateFor(room, pub, p) {
   const g = room.game;
   const playing = room.order.includes(p.id);
   s.me = { id: p.id, name: p.name, isHost: p.isHost, playing, lockedFor: p.lockedUntil ? Math.max(0, p.lockedUntil - Date.now()) : 0 };
+  s.adm = Admin.view(room, p);
   if (p.isHost) s.hostView = hostExtras(room);
   if (g && playing) {
     s.me.score = g.scores[p.id];
@@ -1193,19 +1258,25 @@ function pushAll(room) {
 /* -------------------------------------------------------------- messages */
 
 function dropPlayer(room, p, kicked) {
-  const i = room.order.indexOf(p.id);
-  if (i >= 0) room.order.splice(i, 1);
   if (room.hostId === p.id) room.hostId = null;
   room.players.delete(p.id);
+  leavePodium(room, p);
+  if (p.ws) {
+    send(p.ws, { t: 'left', kicked: !!kicked });
+    p.ws.room = null; p.ws.pid = null;
+  }
+}
+
+// Off the podium, mid-game or not. The game carries on with whoever is left.
+function leavePodium(room, p) {
+  const i = room.order.indexOf(p.id);
+  if (i < 0) return;
+  room.order.splice(i, 1);
   const g = room.game;
   if (g && room.order.length) {
     if (g.control === p.id && g.phase === 'pick') g.control = room.order[0];
     if (g.buzzed === p.id) { g.buzzed = null; g.phase = 'buzz'; g.open = true; g.openedAt = Date.now(); g.windowEndsAt = windowEnd(room); armTimer(room); }
     if (g.final) { g.final.players = g.final.players.filter(id => id !== p.id); g.final.order = g.final.order.filter(id => id !== p.id); if (g.final.idx >= g.final.order.length && g.final.stage === 'reveal') { g.final.stage = 'done'; endGame(room, null); } }
-  }
-  if (p.ws) {
-    send(p.ws, { t: 'left', kicked: !!kicked });
-    p.ws.room = null; p.ws.pid = null;
   }
 }
 
@@ -1259,6 +1330,7 @@ function onMessage(ws, m) {
     if (!room) return send(ws, { t: 'error', code: 'noroom', msg: "Can't find that room. Check the 4-letter code on the TV.", wait: justStarted() });
     const name = clean(m.name, 12).toUpperCase();
     if (!name) return send(ws, { t: 'error', msg: 'Enter your name.' });
+    if (Admin.blocks(room, name)) return send(ws, { t: 'error', msg: 'You can’t join this game.' });
     let p = [...room.players.values()].find(x => x.name === name);
     if (p) {
       if (p.connected) return send(ws, { t: 'error', msg: 'Someone is already playing as ' + name + '. Pick another name.' });
@@ -1292,15 +1364,20 @@ function onMessage(ws, m) {
     if (m.t === 'custom' && ws.admin && !room.game) { room.custom = cleanCustom(m.custom); pushAll(room); }
     // No host: the TV has finished reading the clue out loud, so the buzzers open.
     if (m.t === 'readDone' && ws.admin && room.game && room.game.auto && room.game.phase === 'read' && room.game.cur &&
-        room.game.cur.cat === m.cat && room.game.cur.row === m.row) { openBuzzers(room); pushAll(room); }
+        !room.paused && room.game.cur.cat === m.cat && room.game.cur.row === m.row) { openBuzzers(room); pushAll(room); }
     return;
   }
 
   const p = room.players.get(ws.pid);
   if (!p) return;
+  if (Admin.handle(ws, room, p, m)) return;
   const g = room.game;
+  if (room.paused && !['pause', 'host', 'leave', 'h'].includes(m.t)) return;
 
   switch (m.t) {
+    case 'pause':
+      if (p.isHost || p.admin) setPaused(room, m.on !== false);
+      break;
     case 'play':                                   // take a podium (or give it up, between games)
       if (m.on) {
         if (g) break;
@@ -1359,6 +1436,46 @@ function onClose(ws) {
     pushAll(room);
   }
 }
+
+/* -------------------------------------------------------- admin controls */
+
+// The panel itself is in admin.js; this is what it can see and do in this game.
+const Admin = adminControls({
+  send, push: pushAll, steps: [-1000, -200, 200, 1000], maxName: 12, upper: true, hostWord: 'host',
+  find: (room, id) => room.players.get(id),
+  players: room => [...room.players.values()].map(p => ({ id: p.id, name: p.name, on: p.connected, host: p.isHost, tag: p.isHost ? '' : room.order.includes(p.id) ? 'playing' : 'watching', noHost: !!(room.game && room.game.auto) })),
+  remove: (room, p) => dropPlayer(room, p, true),
+  rename: (room, p, name) => { p.name = name; },
+  makeHost(room, p) {
+    if (room.game && room.game.auto) return false;            // this game is running itself
+    if (room.game && room.order.length === 1 && room.order[0] === p.id) return false;
+    const old = room.hostId && room.players.get(room.hostId);
+    if (old) old.isHost = false;
+    leavePodium(room, p);
+    p.isHost = true; room.hostId = p.id;
+  },
+  scores: room => (room.game ? contestants(room).map(id => ({ id, name: pname(room, id), value: money(room.game.scores[id] || 0) })) : null),
+  addScore: (room, id, d) => hostAction(room, { a: 'adjust', id, delta: d }),
+  controls(room) {
+    const g = room.game, on = !room.paused;
+    if (!g) return contestants(room).length ? [{ a: 'start', label: room.hostId ? 'Start the game' : 'Start without a host' }] : [];
+    const out = [], mid = g.phase !== 'gameOver';
+    if (mid) out.push({ a: 'pause', label: on ? 'Pause' : 'Resume' });
+    if (on && room.history.length) out.push({ a: 'undo', label: 'Undo the last move' });
+    if (on && g.phase === 'read') out.push({ a: 'open', label: 'Open the buzzers' });
+    if (on && ['read', 'buzz', 'answer', 'dd', 'ddAnswer'].includes(g.phase)) out.push({ a: 'skip', label: 'Skip this clue' });
+    if (on && g.phase === 'reveal' && !g.vote) out.push({ a: 'continue', label: 'Carry on' });
+    if (on && g.board && (g.phase === 'pick' || g.phase === 'reveal')) out.push({ a: 'endRound', label: g.round === 1 ? 'Go to Double' : 'Go to Final', ask: ['End this round?', 'The clues left on the board are skipped.', 'End the round'] });
+    if (mid) out.push({ a: 'finish', label: 'Call it: show the winner', ask: ['Call the game?', 'It ends here and the highest score wins.', 'Show the winner'] });
+    out.push({ a: 'end', label: 'End the game for everyone', danger: true, ask: ['End this game?', 'Everyone goes back to the lobby. Scores reset, podiums stay.', 'End the game'] });
+    return out;
+  },
+  run(room, a) {
+    if (a === 'pause') return void setPaused(room, !room.paused);
+    if (a === 'finish') return void callGame(room);
+    hostAction(room, { a: a === 'end' ? 'endGame' : a });
+  }
+});
 
 /* ------------------------------------------------------------- websocket */
 

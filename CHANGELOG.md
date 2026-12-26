@@ -6,7 +6,7 @@ glance which version a screen is running.
 
 Times are Pacific.
 
-## 1.13 · December 26, 2026
+## 1.14 · December 26, 2026
 
 **A walkthrough for first-time hosts**
 - The TV now walks people through the start, one step at a time: one person scans in first and picks host or player, then everyone else joins,
@@ -16,6 +16,17 @@ Times are Pacific.
 - "Skip the walkthrough" (TV) and "Hide" (phone) are remembered. A small button brings it back.
 - Opening the TV page on a phone now offers to set that phone up as the TV, full screen, from Game Night.
 - It is the same file, guide.js, in every game. It only reads the lobby and presses its buttons.
+
+## 1.13 · December 26, 2026
+
+**A new look, admin controls and a recap, to match the newer games**
+- New look on the TV and the phones, still royal blue and gold: a logo (a tile off the board with a gold question mark), flat tiles in black frames, chunky buttons, and a new text font (Outfit). The TV lobby shows how the game works, eight podiums filling up, and what tonight's game is set to.
+- Every phone has a top bar with the room code, **?** (How to play) and **≡** (the menu). The lobby shows the podiums, a tile for each setting (tap one to change it), and a QR code and link to share.
+- **Admin controls** (≡, then Admin controls) unlock with the same PIN as the newer games. Pause, undo, skip a clue, go to the next round, call the game, end it, fix a score, rename or kick a player, block a name, or make someone else the host, even mid-game. The PIN is `ADMIN_PIN` on the server (Render, Environment). Without it the panel stays locked.
+- **Pause**, for the host or an admin, with or without a host. Every clock stops and picks up where it was. If the TV was reading a clue, it starts that clue again.
+- **Round by round** at the end: everyone's score after each round, on the TV and the phones, and every clue with its response, who got it and who missed it.
+- "Are you sure?" questions are now part of the game instead of the browser's own pop-ups. With no host, **End this game for everyone** moved into the ≡ menu.
+- Shared code: `admin.js` (server) and `party.js` (phones), the same files in each of the earlier games. `npm test` checks them.
 
 ## 1.12 · December 23, 2026
 

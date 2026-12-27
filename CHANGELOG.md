@@ -6,6 +6,10 @@ glance which version a screen is running.
 
 Times are Pacific.
 
+## 1.15 · December 26, 2026
+
+- Fixed: the walkthrough card no longer covers the bottom of the menu, How to play or the admin panel on the host's phone.
+
 ## 1.14 · December 26, 2026
 
 **A walkthrough for first-time hosts**
